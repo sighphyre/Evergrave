@@ -31,3 +31,25 @@ describe('first skeleton', () => {
     expect(decode('{"version":1}')).toEqual(initial());
   });
 });
+
+import { design, manufacture } from './game';
+describe('custom blueprints',()=>{
+ it('designs freely and manufactures repeatedly',()=>{
+  const s={...initial(),forge:true,bones:40,horseParts:2};
+  const d=design(s,'Centaur','horse','reinforced');
+  expect(d.bones).toBe(40);
+  const m=manufacture(manufacture(d,'Centaur'),'Centaur');
+  expect(m.blueprints?.[0].count).toBe(2);
+  expect(m.bones).toBe(8);
+  expect(m.horseParts).toBe(0);
+  expect(rate(m)).toBe(4);
+  expect(decode(JSON.stringify(m))).toEqual(m);
+  expect(manufacture(m,'Centaur')).toBe(m);
+ });
+ it('rejects duplicate names and unavailable forge',()=>{
+  const s=initial();
+  expect(design(s,'A','human','human')).toBe(s);
+  const d=design({...s,forge:true},'A','human','human');
+  expect(design(d,'a','horse','human')).toBe(d);
+ });
+});
