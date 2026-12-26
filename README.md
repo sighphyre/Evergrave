@@ -2,9 +2,9 @@
 
 A necromancy-themed incremental automation game inspired by *Kittens Game*.
 
-## Status
+## Development
 
-Early experiment: developing the game conversationally, with source code kept in GitHub.
+Node.js 22+. Run `npm install`, `npm run dev`, `npm test`, or `npm run build`.
 
 ## First milestone: The First Skeleton
 

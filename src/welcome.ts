@@ -1,0 +1,1 @@
+export const welcome = { title: 'Evergrave', subtitle: 'Death is only the beginning.', description: 'You stand at the edge of an abandoned graveyard. Beneath the earth, something waits.', status: 'The First Skeleton — coming soon' } as const;
