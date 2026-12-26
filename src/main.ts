@@ -1,13 +1,15 @@
 import {
   initial, decode, scavenge, scavengeChance, hackCorpse, canCollectCorpse, canProcessCorpse, excavate, processCorpse, gatherWood, build, tick, capacity,
   corpseCapacity, woodCapacity, manaCapacity, manaRate, population, totalIdle,
-  idle, rates, design, manufacture, canManufacture, canAfford, assign, jobs,
+  availableIdle, deployed, totalDeployed, raidUnitPower, raidEstimate, canLaunchRaid, launchRaid, rates, design, manufacture, canManufacture, canAfford, assign, jobs,
   jobLabels, stats, statLabels, jobRate, animationCost, buildings, buildingCount,
   buildingUnlocked, buildingAt, landmarkAt, plotLabel, validPlot, townSize, landmarks, plots,
   forgeAvailable, forgeDiscount, woodEfficiency, excavationEfficiency, dissectionEfficiency, automatedBoneYield, upgradeCost, upgrade, resourceLabels, type Plot, type PlacedBuilding, type Anatomy, type Blueprint, type Building,
   type Cost, type State, type Job, type Stats, samePlot,
 } from './simulation/game.js';
 import { townMarkup, selectTownPlot } from './town-view.js';
+import { regionMarkup, selectRegion, moveExpedition } from './region-view.js';
+import { sites, siteById, type SiteId } from './simulation/region.js';
 import { bindTap } from './input.js';
 import { inputDiagnostics } from './input-diagnostics.js';
 
@@ -20,7 +22,7 @@ let storageNotice = '';
 try {
   const raw = localStorage.getItem(key);
   state = decode(raw);
-  if (raw && [1,2,3].includes(JSON.parse(raw)?.version)) storageNotice = 'Your existing town and workforce have been preserved.';
+  if (raw && [1,2,3,4].includes(JSON.parse(raw)?.version)) storageNotice = 'Your existing town and workforce have been preserved.';
 } catch { storageOK = false; }
 
 app.innerHTML = `
@@ -30,6 +32,7 @@ app.innerHTML = `
 </header>
 <nav class="tabs" aria-label="Domain management">
   <button id="domain-tab" aria-pressed="true">Town</button>
+  <button id="world-tab" aria-pressed="false">World <span id="world-badge"></span></button>
   <button id="workforce-tab" aria-pressed="false">Workforce <span id="idle-badge"></span></button>
   <button id="forge-tab" aria-pressed="false">Skeleton forge <span id="forge-lock">· Locked</span></button>
 </nav>
@@ -44,6 +47,41 @@ app.innerHTML = `
           <div class="map-footer"><span><i class="legend-selected"></i> Selected plot</span><span>Tap a building or vacant plot</span></div>
         </div>
         <div id="plot-inspector" class="plot-inspector"></div>
+      </div>
+    </section>
+  </div>
+  <div id="world-view" class="views" hidden>
+    <section class="panel town-panel region-panel">
+      <div class="town-heading"><div><h2>The Ashen Marches</h2><p class="muted">The lands beyond Evergrave</p></div><button class="quiet" id="region-zoom" aria-pressed="false">Zoom in</button></div>
+      <div class="town-body">
+        <div class="town-board">
+          <div class="region-frame" id="region-frame"><div id="region-map"></div></div>
+          <div class="map-footer"><span><i class="legend-selected"></i> Selected destination</span><span>Tap a settlement</span></div>
+        </div>
+        <div class="plot-inspector region-inspector">
+          <div class="heading-row"><div><p class="eyebrow" id="site-kind"></p><h3 id="site-name"></h3></div></div>
+          <p class="muted" id="site-description"></p>
+          <div class="site-metrics">
+            <div class="site-metric"><small>Defense</small><strong id="site-defense"></strong></div>
+            <div class="site-metric"><small>Corpses</small><strong id="site-reward"></strong></div>
+            <div class="site-metric"><small>Base trip</small><strong id="site-travel"></strong></div>
+          </div>
+          <div class="raid-status" id="raid-active" hidden>
+            <div class="heading-row"><strong id="raid-destination"></strong><span class="count" id="raid-remaining"></span></div>
+            <div class="meter" aria-hidden="true"><i id="raid-progress"></i></div>
+            <p class="muted" id="raid-phase"></p>
+          </div>
+          <p id="raid-report" role="status" hidden></p>
+          <div id="raid-config">
+            <h3>Raise a raiding party</h3>
+            <p class="muted" id="raid-instructions">Choose idle undead by blueprint. Deployed skeletons cannot work in town.</p>
+            <div id="raid-party" class="raid-party"></div>
+            <div class="raid-summary"><span id="raid-units"></span><strong id="raid-power"></strong></div>
+            <p class="muted" id="raid-estimate"></p>
+            <button id="launch-raid">Dispatch raid</button>
+            <button class="quiet" id="raid-workforce">Manage workforce →</button>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -119,7 +157,7 @@ const anatomyText = (b: Anatomy) => [
   b.arms === 'reinforced' ? 'Reinforced arms' : 'Human arms',
   b.body === 'horse' ? 'Horse lower body' : 'Human legs',
 ].join(' · ');
-type Tab = 'domain' | 'workforce' | 'forge';
+type Tab = 'domain' | 'world' | 'workforce' | 'forge';
 let tab: Tab = 'domain';
 function navigate(to: Tab) {
   if (to === 'forge' && !forgeAvailable(state)) return;
@@ -438,7 +476,7 @@ function renderWorkforce(r: Record<Job,number>,pop:number,waiting:number) {
     el('job-summary').innerHTML=jobs.map(j=>`<div><span id="job-count-${j}"></span><strong><span class="job-rate-value" id="job-rate-${j}"></span> <small>${jobUnit[j]}</small></strong><span id="job-efficiency-${j}"></span></div>`).join('');
     workforceSummaryReady=true;
   }
-  set('workforce-total',pop+' undead · '+waiting+' idle');
+  set('workforce-total',pop+' undead · '+waiting+' idle'+(totalDeployed(state)?' · '+totalDeployed(state)+' deployed':''));
   for(const j of jobs) {
     const assigned=state.blueprints.reduce((n,b)=>n+b.assigned[j],0);
     const efficiency=j==='excavate'?excavationEfficiency(state):j==='process'?dissectionEfficiency(state):woodEfficiency(state);
@@ -450,8 +488,8 @@ function renderWorkforce(r: Record<Job,number>,pop:number,waiting:number) {
   const woodUnlocked=buildingCount(state,'lumberyard')>0;
   state.blueprints.forEach((b,i)=>{
     if(!b.count) return;
-    const available=idle(b);
-    set('workforce-count-'+i,b.count+' undead · '+available+' idle');
+    const available=availableIdle(state,i);
+    set('workforce-count-'+i,b.count+' undead · '+available+' idle'+(deployed(state,i)?' · '+deployed(state,i)+' deployed':''));
     for(const j of jobs) {
       show('allocation-'+i+'-'+j,j!=='woodcut'||woodUnlocked);
       set('assigned-'+i+'-'+j,String(b.assigned[j]));
@@ -478,13 +516,129 @@ function renderForge() {
   disable('assemble',!nameInput.value.trim()||!forgeAvailable(state));
 }
 
+let selectedSite: SiteId = 'mournfield';
+let raidParty: number[] = [];
+let regionReady = false, previousSite: SiteId | null = null, previousActiveSite: SiteId | undefined;
+let partySignature = '';
+function chooseSite(id: string) {
+  const site = sites.find(s=>s.id===id);
+  if (!site || site.id===selectedSite) return;
+  selectedSite=site.id;
+  renderWorld();
+}
+bindTap(el('region-map'), event => {
+  const site=(event.target as Element).closest<SVGElement>('[data-site]');
+  if(site?.dataset.site) diagnostics.activate('Region '+site.dataset.site,event,()=>chooseSite(site.dataset.site!));
+});
+el('region-map').addEventListener('contextmenu', event=>event.preventDefault());
+el('region-map').addEventListener('keydown', event=>{
+  if(event.key!=='Enter' && event.key!==' ') return;
+  const site=(event.target as Element).closest<SVGElement>('[data-site]');
+  if(site?.dataset.site) { event.preventDefault(); chooseSite(site.dataset.site); }
+});
+btn('region-zoom').onclick=()=>{
+  const frame=el('region-frame'),zoomed=frame.classList.toggle('zoomed');
+  attr('region-zoom','aria-pressed',String(zoomed));
+  set('region-zoom',zoomed?'Fit map':'Zoom in');
+  if(zoomed) frame.scrollLeft=(frame.scrollWidth-frame.clientWidth)/2;
+};
+btn('raid-workforce').onclick=()=>navigate('workforce');
+actionTap('launch-raid',()=>{
+  const next=launchRaid(state,selectedSite,raidParty);
+  if(next===state) return;
+  raidParty=[];
+  change(()=>next);
+});
+function adjustParty(i:number,delta:number) {
+  const next=(raidParty[i]??0)+delta;
+  if(state.expedition || next<0 || next>availableIdle(state,i)) return;
+  raidParty[i]=next;
+  renderWorld();
+}
+function syncPartyRows() {
+  const signature=state.blueprints.map(b=>b.count>0?'1':'0').join('');
+  if(signature===partySignature) return;
+  partySignature=signature;
+  el('raid-party').replaceChildren();
+  state.blueprints.forEach((b,i)=>{
+    if(!b.count) return;
+    const row=document.createElement('div');
+    row.className='raid-row';
+    row.innerHTML=`<div><strong id="raid-name-${i}"></strong><small id="raid-available-${i}"></small></div>
+      <div class="stepper"><button id="raid-minus-${i}">−</button><strong id="raid-count-${i}">0</strong><button id="raid-plus-${i}">+</button></div>`;
+    el('raid-party').append(row);
+    set('raid-name-'+i,b.name);
+    attr('raid-minus-'+i,'aria-label','Remove '+b.name+' from party');
+    attr('raid-plus-'+i,'aria-label','Add '+b.name+' to party');
+    actionTap('raid-minus-'+i,()=>adjustParty(i,-1));
+    actionTap('raid-plus-'+i,()=>adjustParty(i,1));
+  });
+}
+const tripTime = (seconds:number) => { const n=Math.ceil(seconds); return n>=60 ? Math.floor(n/60)+'m '+n%60+'s' : n+'s'; };
+function renderWorld() {
+  const site=siteById(selectedSite)!, active=state.expedition;
+  if(!regionReady) {
+    regionReady=true;
+    el('region-map').innerHTML=regionMarkup(selectedSite);
+  }
+  if(previousSite!==selectedSite || previousActiveSite!==active?.site) {
+    selectRegion(el('region-map'),selectedSite,active?.site);
+    previousSite=selectedSite;
+    previousActiveSite=active?.site;
+  }
+  moveExpedition(el('region-map'),active);
+  set('site-kind',site.kind);
+  set('site-name',site.name);
+  set('site-description',site.description);
+  set('site-defense',String(site.defense));
+  set('site-reward','+'+site.corpses);
+  set('site-travel',tripTime(site.seconds));
+  show('raid-active',!!active);
+  show('raid-config',!active);
+  if(active) {
+    set('raid-destination','Raiding '+siteById(active.site)!.name);
+    set('raid-remaining',tripTime(active.remaining));
+    const returning=active.remaining<=active.duration/2;
+    set('raid-phase',(returning?'Returning to Evergrave':'Marching outward')+' · '+totalDeployed(state)+' deployed');
+    const transform='scaleX('+Math.round((1-active.remaining/active.duration)*1000)/1000+')';
+    if(el('raid-progress').style.transform!==transform) el('raid-progress').style.transform=transform;
+  }
+  show('raid-report',!!state.lastRaid || !!state.raidLoot);
+  if(state.lastRaid) set('raid-report',state.raidLoot
+    ? siteById(state.lastRaid)!.name+': '+state.raidLoot+' corpses waiting at the gates. Free stockpile space to receive them.'
+    : 'Returned from '+siteById(state.lastRaid)!.name+' with '+siteById(state.lastRaid)!.corpses+' corpses.');
+  if(active) return;
+  syncPartyRows();
+  raidParty=state.blueprints.map((_,i)=>Math.min(raidParty[i]??0,availableIdle(state,i)));
+  state.blueprints.forEach((b,i)=>{
+    if(!b.count) return;
+    const available=availableIdle(state,i);
+    set('raid-available-'+i,available+' idle · '+rateFmt(raidUnitPower(b))+' power each');
+    set('raid-count-'+i,String(raidParty[i]));
+    disable('raid-minus-'+i,raidParty[i]<=0);
+    disable('raid-plus-'+i,raidParty[i]>=available);
+  });
+  const estimate=raidEstimate(state,selectedSite,raidParty)!;
+  set('raid-units',estimate.units+' undead');
+  set('raid-power',rateFmt(estimate.power)+' / '+site.defense+' power');
+  set('raid-estimate',state.raidLoot?'Awaiting room for the previous raid’s cargo.'
+    : !totalIdle(state)?'Animate undead or unassign a worker to form a party.'
+    : !estimate.units?'Add idle skeletons to form a party.'
+    : estimate.sufficient?'Victory expected · '+tripTime(estimate.duration)+' round trip'
+    : 'Not enough power to overcome this settlement.');
+  disable('launch-raid',!canLaunchRaid(state,selectedSite,raidParty));
+}
+
 function render() {
   if (tab === 'forge' && !forgeAvailable(state)) tab = 'domain';
-  for (const t of ['domain', 'workforce', 'forge'] as const) {
+  for (const t of ['domain', 'world', 'workforce', 'forge'] as const) {
     show(t + '-view', tab === t);
     attr(t+'-tab','aria-pressed',String(tab===t));
   }
   disable('forge-tab',!forgeAvailable(state));
+  const worldBadge=state.expedition?'Marching':state.raidLoot?'Cargo waiting':'';
+  set('world-badge',worldBadge);
+  show('world-badge',!!worldBadge);
   show('forge-lock', !forgeAvailable(state));
   const pop = population(state), waiting = totalIdle(state);
   set('population', pop + ' animated undead');
@@ -505,12 +659,14 @@ function render() {
   // Only the active view is updated. Opening a tab reconciles it from current
   // simulation state, rather than maintaining invisible copies every tick.
   if(tab==='domain') renderTown(r,digging,processing);
+  else if(tab==='world') renderWorld();
   else if(tab==='workforce') renderWorkforce(r,pop,waiting);
   else renderForge();
   renderSaveStatus();
 }
 function updateDraft() { if(tab==='forge') renderForge(); }
 btn('domain-tab').onclick = () => navigate('domain');
+btn('world-tab').onclick = () => navigate('world');
 btn('workforce-tab').onclick = () => navigate('workforce');
 btn('forge-tab').onclick = () => navigate('forge');
 btn('assemble').onclick = () => {
@@ -524,7 +680,7 @@ for (const slot of anatomySlots) el(slot).addEventListener('change', updateDraft
 nameInput.addEventListener('input', () => { set('message', ''); disable('assemble',!nameInput.value.trim()||!forgeAvailable(state)); });
 btn('reset').onclick = () => {
   if (confirm('Erase all Evergrave progress on this device?')) {
-    storageNotice = ''; sanctumStatus = ''; scavengeAttempts=0; tab = 'domain'; selected = {x:3,y:3}; change(initial);
+    storageNotice = ''; sanctumStatus = ''; scavengeAttempts=0; raidParty=[]; selectedSite='mournfield'; tab = 'domain'; selected = {x:3,y:3}; change(initial);
   }
 };
 let queuedRender = false;

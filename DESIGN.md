@@ -48,3 +48,20 @@ Adjacency, travel, demolition, terrain restrictions beyond reserved landmarks, a
 - Anatomical discoveries still use the shared processing counter, including crude hacking.
 - No duplicate harvest panel: each manual action lives in its selected map object. The forge and workforce retain dedicated management views reachable from the map and navigation. The stockpile is a compact strip above the map.
 - Existing played saves automatically receive level-one graveyard and dissection buildings on their previous reserved coordinates, preserving their production capabilities and layout. Completely untouched saves begin with just the Sanctum. The town now has 48 developable plots.
+
+
+## Prototype 5: The Ashen Marches
+
+A separate World tab shows a regional map beyond Evergrave. Five fictional settlements offer escalating raid opportunities:
+
+| Site | Defense | Corpses | Base round trip |
+| --- | ---: | ---: | ---: |
+| Mournfield (hamlet) | 1 | 4 | 18s |
+| Ashfen (village) | 3 | 9 | 30s |
+| Greywatch (outpost) | 6 | 16 | 44s |
+| Briarford (town) | 10 | 24 | 60s |
+| Crownmere (fortress) | 18 | 40 | 90s |
+
+Select a settlement, assemble a party from unassigned blueprint populations, and dispatch it. Ordinary Gravehands have one power each; stronger and more durable anatomy raises combat power, while fast bodies shorten the round trip. Deployed undead cannot be assigned to jobs. The expedition moves along the road and returns with its reward, freeing its members. Cargo exceeding corpse capacity waits at the gates until the stockpile has room.
+
+The current power threshold is a deterministic placeholder for combat, without casualties, retaliation, settlement depletion, or automatic raiding. The map and party composition establish the foundations for those future systems. Sites are visible from the start; the first raid can be launched with one unassigned Gravehand.

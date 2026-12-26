@@ -1,3 +1,5 @@
+import { siteById, type SiteId, type Expedition } from './region.ts';
+
 // Pure economy and blueprint simulation. Time is supplied in seconds.
 export const jobs = ['excavate', 'process', 'woodcut'] as const;
 export type Job = typeof jobs[number];
@@ -11,18 +13,20 @@ export type Cost = Partial<Record<Resource, number>>;
 export const resourceLabels: Record<Resource, string> = { bones: 'bone', mana: 'mana', wood: 'wood', horseParts: 'equine remains', serpentParts: 'serpent remains' };
 export type Blueprint = Anatomy & { name: string; count: number; assigned: Record<Job, number> };
 export type State = {
-  version: 4; bones: number; mana: number; wood: number; corpses: number;
+  version: 5; bones: number; mana: number; wood: number; corpses: number;
   horseParts: number; serpentParts: number; graves: number; processed: number;
   town: PlacedBuilding[];
   blueprints: Blueprint[];
+  expedition: Expedition | null; raidLoot: number; lastRaid: SiteId | null;
 };
 
 const emptyJobs = (): Record<Job, number> => ({ excavate: 0, process: 0, woodcut: 0 });
 const blueprint = (name: string, anatomy: Anatomy, count = 0): Blueprint => ({ ...anatomy, name, count, assigned: emptyJobs() });
 export const initial = (): State => ({
-  version: 4, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
+  version: 5, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
   graves: 0, processed: 0, town: [],
   blueprints: [blueprint('Gravehand', humanAnatomy), blueprint('Bonehauler', { ...humanAnatomy, body: 'horse' })],
+  expedition: null, raidLoot: 0, lastRaid: null,
 });
 
 export function stats(a: Anatomy): Stats {
@@ -58,7 +62,10 @@ export const manaCapacity = (s: State) => 30 + buildingLevels(s, 'well') * 20;
 export const manaRate = (s: State) => .25 + buildingLevels(s, 'well') * .25;
 export const population = (s: State) => s.blueprints.reduce((total, b) => total + b.count, 0);
 export const idle = (b: Blueprint) => b.count - jobs.reduce((total, j) => total + b.assigned[j], 0);
-export const totalIdle = (s: State) => s.blueprints.reduce((total, b) => total + idle(b), 0);
+export const deployed = (s: State, index: number) => s.expedition?.party[index] ?? 0;
+export const availableIdle = (s: State, index: number) => idle(s.blueprints[index]) - deployed(s,index);
+export const totalDeployed = (s: State) => s.expedition?.party.reduce((n,count)=>n+count,0) ?? 0;
+export const totalIdle = (s: State) => s.blueprints.reduce((total, _, i) => total + availableIdle(s,i), 0);
 export const rates = (s: State): Record<Job, number> => {
   const result = emptyJobs();
   for (const b of s.blueprints) for (const j of jobs) result[j] += b.assigned[j] * jobRate(b, j);
@@ -83,24 +90,32 @@ function processAmount(s: State, amount: number, boneYield: number): State {
 export function tick(s: State, seconds: number): State {
   if (!Number.isFinite(seconds) || seconds < 0) throw new RangeError('Invalid time');
   if (seconds === 0) return s;
+  s = deliverRaidLoot(s);
+  // Split at a return boundary so production after the raid can use its cargo.
+  if (s.expedition && seconds > s.expedition.remaining) {
+    const remaining = s.expedition.remaining;
+    return tick(tick(s,remaining),seconds-remaining);
+  }
   const r = rates(s);
   // Fresh excavation and processing run simultaneously. If storage fills,
   // excavation pauses rather than inventing discarded corpses.
   const processed = Math.min(r.process * seconds, s.corpses + r.excavate * seconds);
   const dug = Math.min(r.excavate * seconds, corpseCapacity(s) - s.corpses + processed);
-  const next = processAmount({
+  const economy = processAmount({
     ...s,
     corpses: Math.max(0, Math.min(corpseCapacity(s), s.corpses + dug - processed)),
     graves: s.graves + (buildingCount(s, 'graveyard') ? dug : 0),
     wood: Math.min(woodCapacity(s), s.wood + (buildingCount(s, 'lumberyard') ? r.woodcut * seconds : 0)),
     mana: Math.min(manaCapacity(s), s.mana + manaRate(s) * seconds),
   }, processed, automatedBoneYield(s));
+  const next = advanceExpedition(economy, seconds);
   // Preserve identity when all production is blocked or capped. Callers can
   // skip rendering and persistence when the simulation had nothing to do.
   return next.corpses === s.corpses && next.graves === s.graves &&
     next.processed === s.processed && next.bones === s.bones &&
     next.mana === s.mana && next.wood === s.wood &&
-    next.horseParts === s.horseParts && next.serpentParts === s.serpentParts ? s : next;
+    next.horseParts === s.horseParts && next.serpentParts === s.serpentParts &&
+    next.expedition === s.expedition && next.raidLoot === s.raidLoot && next.lastRaid === s.lastRaid ? s : next;
 }
 
 export const scavengeChance = .2;
@@ -114,7 +129,7 @@ export function scavenge(s: State, roll: number): State {
 }
 export function hackCorpse(s: State): State {
   if (!canProcessCorpse(s)) return s;
-  return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 1);
+  return deliverRaidLoot(processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 1));
 }
 export function excavate(s: State): State {
   if (!buildingCount(s, 'graveyard') || !canCollectCorpse(s)) return s;
@@ -122,7 +137,7 @@ export function excavate(s: State): State {
 }
 export function processCorpse(s: State): State {
   if (!buildingCount(s, 'dissection') || !canProcessCorpse(s)) return s;
-  return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 2);
+  return deliverRaidLoot(processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 2));
 }
 export function gatherWood(s: State): State {
   if (!buildingCount(s, 'lumberyard') || s.wood >= woodCapacity(s)) return s;
@@ -230,9 +245,54 @@ export function manufacture(s: State, index: number): State {
 export function assign(s: State, index: number, job: Job, delta: number): State {
   const b = s.blueprints[index];
   if (!b || !jobs.includes(job) || !Number.isSafeInteger(delta) || delta === 0 ||
-      (delta > 0 && (idle(b) < delta || (job === 'woodcut' && !buildingCount(s, 'lumberyard')))) ||
+      (delta > 0 && (availableIdle(s,index) < delta || (job === 'woodcut' && !buildingCount(s, 'lumberyard')))) ||
       b.assigned[job] + delta < 0) return s;
   return { ...s, blueprints: s.blueprints.map((x, i) => i === index ? { ...x, assigned: { ...x.assigned, [job]: x.assigned[job] + delta } } : x) };
+}
+
+// Raid combat is deliberately abstract for the first regional-map slice.
+// A party that meets the site's defense wins; mobility shortens round trips.
+const powerFromStats = (a: Stats) => (a.strength + a.dexterity + a.durability) / 3;
+export const raidUnitPower = (a: Anatomy) => powerFromStats(stats(a));
+export function raidEstimate(s: State, site: SiteId, party: readonly number[]) {
+  const target = siteById(site);
+  if (!target || party.length > s.blueprints.length ||
+      !Array.from(party).every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  let units = 0, power = 0, mobility = 0;
+  for (let i = 0; i < party.length; i++) {
+    const n = party[i], a = stats(s.blueprints[i]);
+    units += n;
+    power += n * powerFromStats(a);
+    mobility += n * a.mobility;
+  }
+  const duration = units ? Math.max(5, Math.ceil(target.seconds / (mobility / units))) : target.seconds;
+  return { units, power, duration, sufficient: units > 0 && power + 1e-9 >= target.defense };
+}
+export function canLaunchRaid(s: State, site: SiteId, party: readonly number[]): boolean {
+  const estimate = raidEstimate(s,site,party);
+  return !s.expedition && !s.raidLoot && !!estimate?.sufficient &&
+    party.every((n,i)=>n<=availableIdle(s,i));
+}
+export function launchRaid(s: State, site: SiteId, party: readonly number[]): State {
+  if (!canLaunchRaid(s,site,party)) return s;
+  const {duration} = raidEstimate(s,site,party)!;
+  return {...s, expedition:{site,party:[...party],duration,remaining:duration}};
+}
+function advanceExpedition(s: State, seconds: number): State {
+  let next = s;
+  if (s.expedition) {
+    const remaining = s.expedition.remaining - seconds;
+    if (remaining > 0) next = {...s,expedition:{...s.expedition,remaining}};
+    else next = {...s,expedition:null,raidLoot:s.raidLoot+siteById(s.expedition.site)!.corpses,lastRaid:s.expedition.site};
+  }
+  return deliverRaidLoot(next);
+}
+function deliverRaidLoot(next: State): State {
+  if (!next.raidLoot) return next;
+  // Transfer whole corpses into the stockpile. The rest waits outside storage,
+  // not discarded; a new expedition waits until its predecessor's cargo clears.
+  const deliver = Math.max(0,Math.min(next.raidLoot,Math.floor(corpseCapacity(next)-next.corpses+1e-9)));
+  return deliver ? {...next,corpses:next.corpses+deliver,raidLoot:next.raidLoot-deliver} : next;
 }
 
 const valid = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
@@ -277,9 +337,12 @@ function migrate(s: Legacy): State {
   }
   return clamp(withLegacyFacilities(next));
 }
-type Version3 = Omit<State, 'version'> & { version: 3 };
+type Version4 = Omit<State,'version'|'expedition'|'raidLoot'|'lastRaid'> & { version: 4 };
+type Version3 = Omit<Version4, 'version'> & { version: 3 };
+const addRegion = (s: Omit<State,'version'|'expedition'|'raidLoot'|'lastRaid'>): State =>
+  ({...s,version:5,expedition:null,raidLoot:0,lastRaid:null});
 type LegacyBuilding = Exclude<Building,'graveyard'|'dissection'>;
-type Version2 = Omit<State, 'version' | 'town'> & {
+type Version2 = Omit<Version4, 'version' | 'town'> & {
   version: 2; ossuaries: number; forge: boolean; lumberyards: number; crypts: number; wells: number;
 };
 // Place existing buildings near the center, preserving the economic contribution of every
@@ -328,24 +391,36 @@ function validEconomy(s: State): boolean {
     new Set(s.blueprints.map(b => b.name.toLowerCase())).size === s.blueprints.length &&
     (Object.keys(humanAnatomy) as (keyof Anatomy)[]).every(k => s.blueprints[0][k] === humanAnatomy[k]);
 }
+function validRegion(s: State): boolean {
+  if (!integer(s.raidLoot) || !(s.lastRaid === null || siteById(s.lastRaid))) return false;
+  if (s.raidLoot > (siteById(s.lastRaid)?.corpses ?? 0)) return false;
+  if (s.expedition === null) return true;
+  const e = s.expedition;
+  if (!e || s.raidLoot || !siteById(e.site) || !Array.isArray(e.party) ||
+      !e.party.every((n,i)=>integer(n) && i<s.blueprints.length && n<=idle(s.blueprints[i])) ||
+      !valid(e.remaining) || e.remaining <= 0 || !valid(e.duration) || e.remaining > e.duration) return false;
+  const estimate = raidEstimate(s,e.site,e.party);
+  return !!estimate?.sufficient && e.duration === estimate.duration;
+}
 export function decode(raw: string | null): State {
   if (!raw) return initial();
   try {
-    const parsed = JSON.parse(raw) as State | Version3 | Version2 | Legacy;
+    const parsed = JSON.parse(raw) as State | Version4 | Version3 | Version2 | Legacy;
     if (parsed.version === 1) return migrate(parsed);
     let s: State;
     if (parsed.version === 2) {
       const { version, ossuaries, forge, lumberyards, crypts, wells, ...rest } = parsed;
       if (typeof forge !== 'boolean' || ![ossuaries, lumberyards, crypts, wells].every(integer)) return initial();
-      s = { ...rest, version: 4, town: migrateTown({ ossuary: ossuaries, forge: Number(forge), lumberyard: lumberyards, crypt: crypts, well: wells }) };
+      s = addRegion({ ...rest, town: migrateTown({ ossuary: ossuaries, forge: Number(forge), lumberyard: lumberyards, crypt: crypts, well: wells }) });
       if (!validTown(s.town) || !validEconomy(s)) return initial();
       s = withLegacyFacilities(s);
     } else if (parsed.version === 3) {
-      s = { ...parsed, version: 4 };
+      s = addRegion(parsed);
       if (!validTown(s.town) || !validEconomy(s) || s.town.some(b => b.kind === 'graveyard' || b.kind === 'dissection' || oldFacilities.some(p => samePlot(b,p)))) return initial();
       s = withLegacyFacilities(s);
-    } else if (parsed.version === 4) s = parsed;
+    } else if (parsed.version === 4) s = addRegion(parsed);
+    else if (parsed.version === 5) s = parsed;
     else return initial();
-    return validTown(s.town) && validEconomy(s) ? clamp(s) : initial();
+    return validTown(s.town) && validEconomy(s) && validRegion(s) ? clamp(s) : initial();
   } catch { return initial(); }
 }

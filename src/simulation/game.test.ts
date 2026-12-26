@@ -224,7 +224,7 @@ describe('save compatibility', () => {
     const legacy = { version: 1, bones: 57, mana: 25, graves: 42, ossuaries: 1, forge: true, horseParts: 5,
       workers: { human: 3, horse: 2 }, blueprints: [{ name: 'Centaur', body: 'horse', arms: 'reinforced', count: 4 }] };
     const s = decode(JSON.stringify(legacy));
-    assert.equal(s.version, 4);
+    assert.equal(s.version, 5);
     assert.equal(s.bones, 57);
     assert.equal(s.mana, 25);
     assert.equal(s.graves, 42);
@@ -346,7 +346,7 @@ describe('town placement and independent upgrades', () => {
     const {town,version,...rest}=two();
     const legacy={...rest,version:2,bones:95,mana:47,wood:72,corpses:15,ossuaries:2,forge:true,lumberyards:2,crypts:1,wells:1};
     const s=decode(JSON.stringify(legacy));
-    assert.equal(s.version,4);
+    assert.equal(s.version,5);
     assert.equal(s.town.length,9);
     assert.ok(s.town.every(b=>b.level===1));
     assert.equal(capacity(s),130);
@@ -453,7 +453,7 @@ describe('the sanctum and first dedicated facilities', () => {
     const current=unlocked();
     const legacy={...current,version:3,town:current.town.filter(b=>b.kind!=='graveyard'&&b.kind!=='dissection')};
     const s=decode(JSON.stringify(legacy));
-    assert.equal(s.version,4);
+    assert.equal(s.version,5);
     assert.deepEqual(buildingAt(s,{x:1,y:1}),{x:1,y:1,kind:'graveyard',level:1});
     assert.deepEqual(buildingAt(s,{x:4,y:2}),{x:4,y:2,kind:'dissection',level:1});
     assert.deepEqual(s.blueprints,legacy.blueprints);
