@@ -11,17 +11,17 @@ export type Cost = Partial<Record<Resource, number>>;
 export const resourceLabels: Record<Resource, string> = { bones: 'bone', mana: 'mana', wood: 'wood', horseParts: 'equine remains', serpentParts: 'serpent remains' };
 export type Blueprint = Anatomy & { name: string; count: number; assigned: Record<Job, number> };
 export type State = {
-  version: 2; bones: number; mana: number; wood: number; corpses: number;
+  version: 3; bones: number; mana: number; wood: number; corpses: number;
   horseParts: number; serpentParts: number; graves: number; processed: number;
-  ossuaries: number; forge: boolean; lumberyards: number; crypts: number; wells: number;
+  town: PlacedBuilding[];
   blueprints: Blueprint[];
 };
 
 const emptyJobs = (): Record<Job, number> => ({ excavate: 0, process: 0, woodcut: 0 });
 const blueprint = (name: string, anatomy: Anatomy, count = 0): Blueprint => ({ ...anatomy, name, count, assigned: emptyJobs() });
 export const initial = (): State => ({
-  version: 2, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
-  graves: 0, processed: 0, ossuaries: 0, forge: false, lumberyards: 0, crypts: 0, wells: 0,
+  version: 3, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
+  graves: 0, processed: 0, town: [],
   blueprints: [blueprint('Gravehand', humanAnatomy), blueprint('Bonehauler', { ...humanAnatomy, body: 'horse' })],
 });
 
@@ -51,17 +51,18 @@ export function blueprintCost(a: Anatomy): Cost {
   };
 }
 
-export const capacity = (s: State) => 30 + s.ossuaries * 50;
-export const corpseCapacity = (s: State) => 10 + s.crypts * 20;
-export const woodCapacity = (s: State) => 30 + s.lumberyards * 50;
-export const manaCapacity = (s: State) => 30 + s.wells * 20;
-export const manaRate = (s: State) => .25 + s.wells * .25;
+export const capacity = (s: State) => 30 + buildingLevels(s, 'ossuary') * 50;
+export const corpseCapacity = (s: State) => 10 + buildingLevels(s, 'crypt') * 20;
+export const woodCapacity = (s: State) => 30 + buildingLevels(s, 'lumberyard') * 50;
+export const manaCapacity = (s: State) => 30 + buildingLevels(s, 'well') * 20;
+export const manaRate = (s: State) => .25 + buildingLevels(s, 'well') * .25;
 export const population = (s: State) => s.blueprints.reduce((total, b) => total + b.count, 0);
 export const idle = (b: Blueprint) => b.count - jobs.reduce((total, j) => total + b.assigned[j], 0);
 export const totalIdle = (s: State) => s.blueprints.reduce((total, b) => total + idle(b), 0);
 export const rates = (s: State): Record<Job, number> => {
   const result = emptyJobs();
   for (const b of s.blueprints) for (const j of jobs) result[j] += b.assigned[j] * jobRate(b, j);
+  result.woodcut *= woodEfficiency(s);
   return result;
 };
 
@@ -89,7 +90,7 @@ export function tick(s: State, seconds: number): State {
     ...s,
     corpses: Math.max(0, Math.min(corpseCapacity(s), s.corpses + dug - processed)),
     graves: s.graves + dug,
-    wood: Math.min(woodCapacity(s), s.wood + (s.lumberyards ? r.woodcut * seconds : 0)),
+    wood: Math.min(woodCapacity(s), s.wood + (buildingCount(s, 'lumberyard') ? r.woodcut * seconds : 0)),
     mana: Math.min(manaCapacity(s), s.mana + manaRate(s) * seconds),
   }, processed);
 }
@@ -103,7 +104,7 @@ export function processCorpse(s: State): State {
   return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1);
 }
 export function gatherWood(s: State): State {
-  if (!s.lumberyards || s.wood >= woodCapacity(s)) return s;
+  if (!buildingCount(s, 'lumberyard') || s.wood >= woodCapacity(s)) return s;
   return { ...s, wood: Math.min(woodCapacity(s), s.wood + 1) };
 }
 export function canAfford(s: State, cost: Cost): boolean {
@@ -118,54 +119,83 @@ function spend(s: State, cost: Cost): State {
 export const buildings = {
   ossuary: { label: 'Ossuary', description: '+50 bone storage', cost: { bones: 10 } },
   forge: { label: 'Skeleton forge', description: 'Design and animate custom blueprints', cost: { bones: 20 } },
-  lumberyard: { label: 'Lumberyard', description: 'Unlock woodcutters · +50 wood storage', cost: { bones: 12 } },
+  lumberyard: { label: 'Lumber mill', description: 'Unlock woodcutters · +50 wood storage', cost: { bones: 12 } },
   crypt: { label: 'Morgue', description: '+20 corpse storage', cost: { bones: 8, wood: 10 } },
   well: { label: 'Mana well', description: '+0.25 mana/s · +20 mana storage', cost: { bones: 12, wood: 15 } },
 } satisfies Record<string, { label: string; description: string; cost: Cost }>;
 export type Building = keyof typeof buildings;
-export const buildingCount = (s: State, kind: Building): number => {
-  switch (kind) {
-    case 'ossuary': return s.ossuaries;
-    case 'forge': return Number(s.forge);
-    case 'lumberyard': return s.lumberyards;
-    case 'crypt': return s.crypts;
-    case 'well': return s.wells;
-  }
-};
+export type Plot = { x: number; y: number };
+export type PlacedBuilding = Plot & { kind: Building; level: number };
+export const townSize = 7;
+export const landmarks = [
+  { x: 1, y: 1, kind: 'graveyard', label: 'Abandoned graveyard' },
+  { x: 3, y: 3, kind: 'sanctum', label: 'Lich sanctum' },
+  { x: 4, y: 2, kind: 'dissection', label: 'Dissection grounds' },
+] as const;
+export type Landmark = typeof landmarks[number];
+export const plots: readonly Plot[] = Array.from({ length: townSize * townSize }, (_, i) => ({
+  x: i % townSize, y: Math.floor(i / townSize),
+})).sort((a, b) => a.x + a.y - b.x - b.y || a.y - b.y);
+export const samePlot = (a: Plot, b: Plot) => a.x === b.x && a.y === b.y;
+export const plotLabel = (p: Plot) => String.fromCharCode(65 + p.x) + (p.y + 1);
+export const validPlot = (p: Plot) => !!p && Number.isInteger(p.x) && Number.isInteger(p.y) &&
+  p.x >= 0 && p.y >= 0 && p.x < townSize && p.y < townSize;
+export const landmarkAt = (p: Plot): Landmark | undefined => landmarks.find(l => samePlot(l, p));
+export const buildingAt = (s: State, p: Plot): PlacedBuilding | undefined => s.town.find(b => samePlot(b, p));
+export const vacant = (s: State, p: Plot) => validPlot(p) && !landmarkAt(p) && !buildingAt(s, p);
+export const buildingCount = (s: State, kind: Building) => s.town.filter(b => b.kind === kind).length;
+export const buildingLevels = (s: State, kind: Building) => s.town.reduce((n, b) => n + (b.kind === kind ? b.level : 0), 0);
+export const forgeAvailable = (s: State) => buildingCount(s, 'forge') > 0;
+// An extra mill provides storage. Refitting an existing mill additionally boosts all woodcutters.
+export const woodEfficiency = (s: State) => 1 + .15 * (buildingLevels(s, 'lumberyard') - buildingCount(s, 'lumberyard'));
+export const forgeDiscount = (s: State) => Math.max(0, buildingLevels(s, 'forge') - 1);
+export function animationCost(s: State, a: Anatomy): Cost {
+  const cost = blueprintCost(a);
+  return { ...cost, mana: Math.max(1, cost.mana! - forgeDiscount(s)) };
+}
 export function buildingUnlocked(s: State, kind: Building): boolean {
   switch (kind) {
     case 'ossuary': case 'lumberyard': return population(s) > 0 || buildingCount(s, kind) > 0;
-    case 'forge': return s.ossuaries > 0 && !s.forge;
-    case 'crypt': case 'well': return s.lumberyards > 0;
+    case 'forge': return buildingCount(s, 'ossuary') > 0 && !forgeAvailable(s);
+    case 'crypt': case 'well': return buildingCount(s, 'lumberyard') > 0;
   }
 }
-export function build(s: State, kind: Building): State {
-  if (!buildingUnlocked(s, kind) || !canAfford(s, buildings[kind].cost)) return s;
-  const n = spend(s, buildings[kind].cost);
-  switch (kind) {
-    case 'ossuary': return { ...n, ossuaries: s.ossuaries + 1 };
-    case 'forge': return { ...n, forge: true };
-    case 'lumberyard': return { ...n, lumberyards: s.lumberyards + 1 };
-    case 'crypt': return { ...n, crypts: s.crypts + 1 };
-    case 'well': return { ...n, wells: s.wells + 1 };
-  }
+export function build(s: State, kind: Building, plot: Plot): State {
+  if (!vacant(s, plot) || !buildingUnlocked(s, kind) || !canAfford(s, buildings[kind].cost)) return s;
+  return { ...spend(s, buildings[kind].cost), town: [...s.town, { x: plot.x, y: plot.y, kind, level: 1 }] };
+}
+export function upgradeCost(b: PlacedBuilding): Cost | null {
+  if (b.level >= Number.MAX_SAFE_INTEGER || (b.kind === 'forge' && b.level >= 5)) return null;
+  const base: Cost = buildings[b.kind].cost;
+  const scale = 1 + b.level * .5;
+  const cost: Cost = { bones: Math.ceil((base.bones ?? 0) * scale) };
+  if (base.wood) cost.wood = Math.ceil(base.wood * scale);
+  else if (b.kind === 'lumberyard' || b.kind === 'forge') cost.wood = 5 * b.level;
+  return cost;
+}
+export function upgrade(s: State, plot: Plot): State {
+  const b = buildingAt(s, plot);
+  if (!b) return s;
+  const cost = upgradeCost(b);
+  if (!cost || !canAfford(s, cost)) return s;
+  return { ...spend(s, cost), town: s.town.map(x => x === b ? { ...x, level: x.level + 1 } : x) };
 }
 
 export function design(s: State, name: string, anatomy: Anatomy): State {
   name = name.trim().slice(0, 40);
-  if (!s.forge || !validAnatomy(anatomy) || !name || s.blueprints.some(b => b.name.toLowerCase() === name.toLowerCase())) return s;
+  if (!forgeAvailable(s) || !validAnatomy(anatomy) || !name || s.blueprints.some(b => b.name.toLowerCase() === name.toLowerCase())) return s;
   return { ...s, blueprints: [...s.blueprints, blueprint(name, anatomy)] };
 }
 export function canManufacture(s: State, index: number): boolean {
   const b = s.blueprints[index];
-  return !!b && (index === 0 || s.forge) && canAfford(s, blueprintCost(b));
+  return !!b && (index === 0 || forgeAvailable(s)) && canAfford(s, animationCost(s, b));
 }
 export function manufacture(s: State, index: number): State {
   if (!canManufacture(s, index)) return s;
   const b = s.blueprints[index];
   const first = population(s) === 0;
   return {
-    ...spend(s, blueprintCost(b)),
+    ...spend(s, animationCost(s, b)),
     blueprints: s.blueprints.map((x, i) => i === index ? {
       ...x, count: x.count + 1, assigned: first ? { ...x.assigned, excavate: 1 } : x.assigned,
     } : x),
@@ -174,7 +204,7 @@ export function manufacture(s: State, index: number): State {
 export function assign(s: State, index: number, job: Job, delta: number): State {
   const b = s.blueprints[index];
   if (!b || !jobs.includes(job) || !Number.isSafeInteger(delta) || delta === 0 ||
-      (delta > 0 && (idle(b) < delta || (job === 'woodcut' && !s.lumberyards))) ||
+      (delta > 0 && (idle(b) < delta || (job === 'woodcut' && !buildingCount(s, 'lumberyard')))) ||
       b.assigned[job] + delta < 0) return s;
   return { ...s, blueprints: s.blueprints.map((x, i) => i === index ? { ...x, assigned: { ...x.assigned, [job]: x.assigned[job] + delta } } : x) };
 }
@@ -199,7 +229,7 @@ function migrate(s: Legacy): State {
       ![s.graves, s.ossuaries, s.horseParts, s.workers?.human, s.workers?.horse].every(integer)) return initial();
   if (s.blueprints !== undefined && (!Array.isArray(s.blueprints) || !s.blueprints.every(b => b && typeof b.name === 'string' &&
       ['human', 'horse'].includes(b.body) && ['human', 'reinforced'].includes(b.arms) && integer(b.count)))) return initial();
-  const next = { ...initial(), bones: s.bones, mana: s.mana, graves: s.graves, ossuaries: s.ossuaries, forge: s.forge, horseParts: s.horseParts };
+  const next = { ...initial(), bones: s.bones, mana: s.mana, graves: s.graves, horseParts: s.horseParts, town: migrateTown({ ossuary: s.ossuaries, forge: Number(s.forge), lumberyard: 0, crypt: 0, well: 0 }) };
   next.blueprints[0].count = s.workers.human;
   next.blueprints[1].count = s.workers.horse;
   for (const b of s.blueprints ?? []) {
@@ -221,21 +251,61 @@ function migrate(s: Legacy): State {
   }
   return clamp(next);
 }
+type Version2 = Omit<State, 'version' | 'town'> & {
+  version: 2; ossuaries: number; forge: boolean; lumberyards: number; crypts: number; wells: number;
+};
+// Place existing buildings near the center, preserving the economic contribution of every
+// old building. If a legacy town is larger than the grid, merge excess copies into levels.
+function migrateTown(counts: Record<Building, number>): PlacedBuilding[] {
+  const free = plots.filter(p => !landmarkAt(p)).sort((a, b) =>
+    Math.abs(a.x - 3) + Math.abs(a.y - 3) - Math.abs(b.x - 3) - Math.abs(b.y - 3) || a.x - b.x || a.y - b.y);
+  const town: PlacedBuilding[] = [];
+  const kinds = Object.keys(counts) as Building[];
+  const remaining = { ...counts };
+  while (free.length && kinds.some(k => remaining[k] > 0)) {
+    for (const kind of kinds) {
+      if (!remaining[kind] || !free.length) continue;
+      town.push({ ...free.shift()!, kind, level: 1 });
+      remaining[kind]--;
+    }
+  }
+  for (const kind of kinds) {
+    if (!remaining[kind]) continue;
+    const b = town.find(x => x.kind === kind);
+    if (b) b.level += remaining[kind];
+  }
+  return town;
+}
+function validTown(town: PlacedBuilding[]): boolean {
+  if (!Array.isArray(town) || town.length > plots.length - landmarks.length ||
+      !town.every(b => b && validPlot(b) && !landmarkAt(b) && Object.hasOwn(buildings, b.kind) &&
+        integer(b.level) && b.level > 0 && (b.kind !== 'forge' || b.level <= 5))) return false;
+  return new Set(town.map(plotLabel)).size === town.length &&
+    town.filter(b => b.kind === 'forge').length <= 1 &&
+    (Object.keys(buildings) as Building[]).every(kind => Number.isSafeInteger(town.reduce((n, b) => n + (b.kind === kind ? b.level : 0), 0)));
+}
+function validEconomy(s: State): boolean {
+  return [s.bones, s.mana, s.wood, s.corpses, s.graves, s.processed].every(valid) &&
+    [s.horseParts, s.serpentParts].every(integer) &&
+    Array.isArray(s.blueprints) && s.blueprints.length >= 2 &&
+    s.blueprints.every(b => b && validAnatomy(b) && typeof b.name === 'string' && b.name.trim().length > 0 &&
+      b.name.length <= 40 && integer(b.count) && b.assigned && jobs.every(j => integer(b.assigned[j])) &&
+      idle(b) >= 0 && (buildingCount(s, 'lumberyard') > 0 || b.assigned.woodcut === 0)) &&
+    new Set(s.blueprints.map(b => b.name.toLowerCase())).size === s.blueprints.length &&
+    (Object.keys(humanAnatomy) as (keyof Anatomy)[]).every(k => s.blueprints[0][k] === humanAnatomy[k]);
+}
 export function decode(raw: string | null): State {
   if (!raw) return initial();
   try {
-    const parsed = JSON.parse(raw) as State | Legacy;
+    const parsed = JSON.parse(raw) as State | Version2 | Legacy;
     if (parsed.version === 1) return migrate(parsed);
-    const s = parsed;
-    if (s.version !== 2 || typeof s.forge !== 'boolean' ||
-        ![s.bones, s.mana, s.wood, s.corpses, s.graves, s.processed].every(valid) ||
-        ![s.horseParts, s.serpentParts, s.ossuaries, s.lumberyards, s.crypts, s.wells].every(integer) ||
-        !Array.isArray(s.blueprints) || s.blueprints.length < 2 ||
-        !s.blueprints.every(b => b && validAnatomy(b) && typeof b.name === 'string' && b.name.trim().length > 0 &&
-          b.name.length <= 40 && integer(b.count) && b.assigned && jobs.every(j => integer(b.assigned[j])) &&
-          idle(b) >= 0 && (s.lumberyards > 0 || b.assigned.woodcut === 0))) return initial();
-    if (new Set(s.blueprints.map(b => b.name.toLowerCase())).size !== s.blueprints.length ||
-        (Object.keys(humanAnatomy) as (keyof Anatomy)[]).some(k => s.blueprints[0][k] !== humanAnatomy[k])) return initial();
-    return clamp(s);
+    let s: State;
+    if (parsed.version === 2) {
+      const { version, ossuaries, forge, lumberyards, crypts, wells, ...rest } = parsed;
+      if (typeof forge !== 'boolean' || ![ossuaries, lumberyards, crypts, wells].every(integer)) return initial();
+      s = { ...rest, version: 3, town: migrateTown({ ossuary: ossuaries, forge: Number(forge), lumberyard: lumberyards, crypt: crypts, well: wells }) };
+    } else if (parsed.version === 3) s = parsed;
+    else return initial();
+    return validTown(s.town) && validEconomy(s) ? clamp(s) : initial();
   } catch { return initial(); }
 }

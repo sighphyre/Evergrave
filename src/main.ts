@@ -2,10 +2,12 @@ import {
   initial, decode, excavate, processCorpse, gatherWood, build, tick, capacity,
   corpseCapacity, woodCapacity, manaCapacity, manaRate, population, totalIdle,
   idle, rates, design, manufacture, canManufacture, canAfford, assign, jobs,
-  jobLabels, stats, statLabels, jobRate, blueprintCost, buildings, buildingCount,
-  buildingUnlocked, resourceLabels, type Anatomy, type Blueprint, type Building,
+  jobLabels, stats, statLabels, jobRate, animationCost, buildings, buildingCount,
+  buildingUnlocked, buildingAt, landmarkAt, plotLabel, validPlot, townSize, landmarks, plots,
+  forgeAvailable, forgeDiscount, woodEfficiency, upgradeCost, upgrade, resourceLabels, type Plot, type PlacedBuilding, type Anatomy, type Blueprint, type Building,
   type Cost, type State, type Job, type Stats,
 } from './simulation/game.js';
+import { townMarkup } from './town-view.js';
 
 const app = document.querySelector<HTMLElement>('#app');
 if (!app) throw new Error('Missing app root');
@@ -16,7 +18,7 @@ let storageNotice = '';
 try {
   const raw = localStorage.getItem(key);
   state = decode(raw);
-  if (raw && JSON.parse(raw)?.version === 1) storageNotice = 'Your existing undead have been carried over into the new workforce.';
+  if (raw && [1, 2].includes(JSON.parse(raw)?.version)) storageNotice = 'Your existing domain has been placed on the town map.';
 } catch { storageOK = false; }
 
 app.innerHTML = `
@@ -25,7 +27,7 @@ app.innerHTML = `
   <div class="lich"><span class="lich-icon" aria-hidden="true">✧</span><div><strong>Nascent Lich</strong><small id="population"></small></div></div>
 </header>
 <nav class="tabs" aria-label="Domain management">
-  <button id="domain-tab" aria-pressed="true">Domain</button>
+  <button id="domain-tab" aria-pressed="true">Town</button>
   <button id="workforce-tab" aria-pressed="false">Workforce <span id="idle-badge"></span></button>
   <button id="forge-tab" aria-pressed="false">Skeleton forge <span id="forge-lock">· Locked</span></button>
 </nav>
@@ -38,6 +40,12 @@ app.innerHTML = `
     </div>
   </aside>
   <div id="domain-view" class="views">
+    <section class="panel town-panel">
+      <div class="town-heading"><div><h2>The settlement</h2><p class="muted" id="town-count"></p></div><div class="map-controls"><button id="map-plan" class="quiet" aria-pressed="false">Plot view</button><button id="map-zoom" class="quiet" aria-pressed="false">Zoom in</button></div></div>
+      <div class="map-frame" id="map-frame"><div id="town-map"></div></div>
+      <div class="map-footer"><span><i class="legend-selected"></i> Selected plot</span><span>Tap a plot to build or upgrade</span></div>
+      <div id="plot-inspector" class="plot-inspector"></div>
+    </section>
     <section class="panel next-step"><p class="eyebrow">YOUR NEXT STEP</p><p id="guidance"></p><button id="go-workforce" class="quiet" hidden>Open workforce →</button></section>
     <div class="section-heading"><h2>Harvest</h2><span id="grave-total"></span></div>
     <div class="action-grid">
@@ -53,16 +61,15 @@ app.innerHTML = `
         <details><summary>Anatomical discoveries</summary><p id="discovery"></p></details>
       </section>
       <section class="panel action" id="wood-action" hidden>
-        <span class="eyebrow">Lumberyard</span><h3>Deadwood grove</h3><p>Gather timber for your growing settlement.</p>
+        <span class="eyebrow">Lumber mill</span><h3>Deadwood grove</h3><p>Gather timber for your growing settlement.</p>
         <button id="gather">Gather wood <small>+1 wood</small></button><p id="wood-rate" class="muted"></p>
       </section>
       <section class="panel action">
         <span class="eyebrow">Necromancy</span><h3>Raise a Gravehand</h3><p>A simple human skeleton. Capable at any task.</p>
-        <button id="raise">Animate Gravehand <small>6 bone · 5 mana</small></button><p id="gravehand-count" class="muted"></p>
+        <button id="raise">Animate Gravehand <small id="raise-cost">6 bone · 5 mana</small></button><p id="gravehand-count" class="muted"></p>
       </section>
     </div>
-    <div class="section-heading" id="build-heading"><h2>Buildings</h2><span>Expand the domain</span></div>
-    <div class="action-grid" id="building-list"></div>
+
   </div>
   <div id="workforce-view" class="views" hidden>
     <section class="panel"><div class="heading-row"><h2>Command the dead</h2><strong id="workforce-total"></strong></div>
@@ -122,7 +129,7 @@ const anatomyText = (b: Anatomy) => [
 type Tab = 'domain' | 'workforce' | 'forge';
 let tab: Tab = 'domain';
 function navigate(to: Tab) {
-  if (to === 'forge' && !state.forge) return;
+  if (to === 'forge' && !forgeAvailable(state)) return;
   tab = to; render();
 }
 function save() {
@@ -152,12 +159,111 @@ function stock(id: typeof stockResources[number]['id'], value: number, max: numb
   if (max !== null) meter.style.width = Math.min(100, value / max * 100) + '%';
 }
 const buildingKinds = Object.keys(buildings) as Building[];
-el('building-list').innerHTML = buildingKinds.map(kind => {
-  const b = buildings[kind];
-  return `<section class="panel action building" id="building-${kind}"><div class="heading-row"><h3>${b.label}</h3><strong id="count-${kind}" class="count"></strong></div>
-  <p>${b.description}</p><button id="build-${kind}">Construct <small>${costText(b.cost)}</small></button></section>`;
-}).join('');
-for (const kind of buildingKinds) btn('build-' + kind).onclick = () => change(s => build(s, kind));
+// The selected tile is UI state; persisted coordinates and levels live in State.town.
+let selected: Plot = { x: 1, y: 1 };
+let mapSignature = '', inspectorSignature = '';
+const tileKey = (p: Plot) => p.x + ',' + p.y;
+function selectPlot(p: Plot, focus = false) {
+  if (!validPlot(p)) return;
+  selected = p; render();
+  if (focus) el('town-map').querySelector<SVGElement>('[role="button"][data-tile="' + tileKey(p) + '"]')?.focus({preventScroll:true});
+}
+el('town-map').addEventListener('click', event => {
+  const tile = (event.target as Element).closest('[data-tile]');
+  if (!tile) return;
+  const [x,y] = tile.getAttribute('data-tile')!.split(',').map(Number);
+  selectPlot({x,y});
+});
+el('town-map').addEventListener('keydown', event => {
+  const keys: Record<string, [number,number]> = { ArrowRight:[1,0], ArrowLeft:[-1,0], ArrowDown:[0,1], ArrowUp:[0,-1] };
+  const delta = keys[event.key];
+  if (!delta) return;
+  event.preventDefault();
+  selectPlot({ x: Math.max(0,Math.min(townSize-1,selected.x+delta[0])), y: Math.max(0,Math.min(townSize-1,selected.y+delta[1])) }, true);
+});
+btn('map-plan').onclick = () => {
+  const planning=el('map-frame').classList.toggle('planning');
+  btn('map-plan').setAttribute('aria-pressed',String(planning));
+  set('map-plan',planning?'Town view':'Plot view');
+};
+btn('map-zoom').onclick = () => {
+  const frame=el('map-frame'), zoomed=frame.classList.toggle('zoomed');
+  btn('map-zoom').setAttribute('aria-pressed', String(zoomed));
+  set('map-zoom',zoomed?'Fit map':'Zoom in');
+  if (zoomed) frame.scrollLeft=(frame.scrollWidth-frame.clientWidth)/2;
+};
+function buildingBenefit(b: PlacedBuilding): string {
+  switch (b.kind) {
+    case 'ossuary': return '+' + (50*b.level) + ' bone storage';
+    case 'crypt': return '+' + (20*b.level) + ' corpse storage';
+    case 'well': return '+' + (20*b.level) + ' mana storage · +' + rateFmt(.25*b.level) + ' mana/s';
+    case 'lumberyard': return '+' + (50*b.level) + ' wood storage' + (b.level>1 ? ' · +' + (15*(b.level-1)) + '% woodcutting speed' : ' · Unlocks woodcutters');
+    case 'forge': return 'Unlocks custom blueprints' + (b.level>1 ? ' · −' + (b.level-1) + ' mana per animation' : '');
+  }
+}
+function upgradeBenefit(b: PlacedBuilding): string {
+  switch (b.kind) {
+    case 'ossuary': return '+50 bone storage';
+    case 'crypt': return '+20 corpse storage';
+    case 'well': return '+20 mana storage · +0.25 mana/s';
+    case 'lumberyard': return '+50 wood storage · +15% woodcutting speed';
+    case 'forge': return '−1 mana per animation (minimum 1)';
+  }
+}
+function lockReason(kind: Building): string {
+  switch (kind) {
+    case 'ossuary': case 'lumberyard': return 'Animate a Gravehand first';
+    case 'forge': return forgeAvailable(state) ? 'Already built · select it on the map' : 'Requires an ossuary';
+    case 'crypt': case 'well': return 'Requires a lumber mill';
+  }
+}
+function renderTown() {
+  const label=plotLabel(selected), b=buildingAt(state,selected), l=landmarkAt(selected);
+  const mapKey=JSON.stringify(state.town)+'|'+label;
+  if (mapKey!==mapSignature) {
+    mapSignature=mapKey;
+    el('town-map').innerHTML=townMarkup(state,selected);
+  }
+  set('town-count', state.town.length+' / '+(plots.length-landmarks.length)+' plots developed');
+  const nextKey=mapKey+'|'+(population(state)>0);
+  if (nextKey!==inspectorSignature) {
+    inspectorSignature=nextKey;
+    const inspector=el('plot-inspector');
+    if (b) {
+      const cost=upgradeCost(b);
+      inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>${buildings[b.kind].label}</h3></div><span class="level-badge">Level ${b.level}</span></div>
+        <p class="building-effect">${buildingBenefit(b)}</p>
+        ${cost?`<div class="upgrade-preview"><span>Next level · ${upgradeBenefit(b)}</span><strong>${costText(cost)}</strong></div><button id="upgrade-building">Upgrade to level ${b.level+1}</button>`:'<p class="muted">Maximum level reached.</p>'}
+        ${b.kind==='forge'?'<button id="inspect-forge" class="quiet">Open skeleton forge →</button>':b.kind==='lumberyard'?'<button id="inspect-gather" class="quiet">Gather wood · +1 wood</button>':''}`;
+      if(cost) btn('upgrade-building').onclick=()=>change(s=>upgrade(s,selected));
+      if(b.kind==='forge') btn('inspect-forge').onclick=()=>navigate('forge');
+      if(b.kind==='lumberyard') btn('inspect-gather').onclick=()=>change(gatherWood);
+    } else if (l) {
+      const info = {
+        graveyard: ['Exhume the forgotten dead.', 'Excavate grave', '+1 corpse'],
+        sanctum: ['Your seat of power. Animate undead to serve the domain.', 'Animate Gravehand', costText(animationCost(state, state.blueprints[0]))],
+        dissection: ['Recover bone and rare anatomical components from remains.', 'Process corpse', '−1 corpse · +2 bone'],
+      }[l.kind];
+      inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>${l.label}</h3></div><span class="level-badge landmark-badge">Landmark</span></div>
+        <p class="muted">${info[0]}</p><button id="landmark-action">${info[1]}<small>${info[2]}</small></button>`;
+      btn('landmark-action').onclick=()=>change(l.kind==='graveyard'?excavate:l.kind==='dissection'?processCorpse:s=>manufacture(s,0));
+    } else {
+      inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>Vacant ground</h3></div></div>
+        <div class="build-options">${buildingKinds.map(kind=>{
+          const info=buildings[kind], unlocked=buildingUnlocked(state,kind);
+          return `<button class="build-option" id="place-${kind}"><strong>${info.label}</strong><span>${unlocked?info.description:lockReason(kind)}</span><small>${costText(info.cost)}</small></button>`;
+        }).join('')}</div>`;
+      for(const kind of buildingKinds) btn('place-'+kind).onclick=()=>change(s=>build(s,kind,selected));
+    }
+  }
+  if (b) {
+    const cost=upgradeCost(b);
+    if(cost) btn('upgrade-building').disabled=!canAfford(state,cost);
+    if(b.kind==='lumberyard') btn('inspect-gather').disabled=state.wood>=woodCapacity(state);
+  } else if(l) {
+    btn('landmark-action').disabled=l.kind==='graveyard'?state.corpses+1>corpseCapacity(state)+1e-9:l.kind==='dissection'?state.corpses<1-1e-9:!canManufacture(state,0);
+  } else for (const kind of buildingKinds) btn('place-'+kind).disabled=!buildingUnlocked(state,kind)||!canAfford(state,buildings[kind].cost);
+}
 
 function statMarkup(a: Anatomy): string {
   const values = stats(a);
@@ -184,13 +290,13 @@ function makeCard(b: Blueprint, index: number, kind: 'forge' | 'workforce'): HTM
   if (kind === 'forge') {
     const info = document.createElement('div');
     info.innerHTML = `<div class="stat-grid">${statMarkup(b)}</div><div class="job-summary">${rateMarkup(b)}</div>
-      <button id="animate-${index}">Animate <small>${costText(blueprintCost(b))}</small></button>`;
+      <button id="animate-${index}">Animate <small>${costText(animationCost(state,b))}</small></button>`;
     card.append(info);
   } else {
     const info = document.createElement('div');
     info.className = 'allocation';
     info.innerHTML = jobs.map(j => `<div class="allocation-row" id="allocation-${index}-${j}">
-      <div><strong>${jobAction[j]}</strong><small>${rateFmt(jobRate(b, j))} ${jobUnit[j]} each</small></div>
+      <div><strong>${jobAction[j]}</strong><small>${rateFmt(jobRate(b, j))} ${jobUnit[j]} base each</small></div>
       <div class="stepper"><button id="minus-${index}-${j}" aria-label="Unassign ${jobLabels[j]}">−</button><strong id="assigned-${index}-${j}"></strong><button id="plus-${index}-${j}" aria-label="Assign ${jobLabels[j]}">+</button></div>
       </div>`).join('');
     card.append(info);
@@ -200,7 +306,7 @@ function makeCard(b: Blueprint, index: number, kind: 'forge' | 'workforce'): HTM
 
 let cardSignature = '';
 function syncCards() {
-  const signature = JSON.stringify(state.blueprints.map(({ count, assigned, ...b }) => b)) + '|' + state.blueprints.map(b => b.count > 0).join(',');
+  const signature = JSON.stringify(state.blueprints.map(({ count, assigned, ...b }) => b)) + '|' + state.blueprints.map(b => b.count > 0).join(',') + '|' + forgeDiscount(state);
   if (signature === cardSignature) return;
   cardSignature = signature;
   const workshop = el('blueprints'), workforce = el('workforce-list');
@@ -224,13 +330,13 @@ function syncCards() {
 }
 
 function render() {
-  if (tab === 'forge' && !state.forge) tab = 'domain';
+  if (tab === 'forge' && !forgeAvailable(state)) tab = 'domain';
   for (const t of ['domain', 'workforce', 'forge'] as const) {
     show(t + '-view', tab === t);
     btn(t + '-tab').setAttribute('aria-pressed', String(tab === t));
   }
-  btn('forge-tab').disabled = !state.forge;
-  show('forge-lock', !state.forge);
+  btn('forge-tab').disabled = !forgeAvailable(state);
+  show('forge-lock', !forgeAvailable(state));
   const pop = population(state), waiting = totalIdle(state);
   set('population', pop + ' animated undead');
   set('idle-badge', waiting ? String(waiting) + ' idle' : '');
@@ -243,9 +349,9 @@ function render() {
   stock('corpses', state.corpses, corpseCapacity(state), (net >= 0 ? '+' : '−') + rateFmt(Math.abs(net)) + '/s net');
   stock('bones', state.bones, capacity(state), '+' + rateFmt(state.bones >= capacity(state) - 1e-9 ? 0 : processing * 2) + '/s');
   stock('mana', state.mana, manaCapacity(state), '+' + rateFmt(state.mana >= manaCapacity(state) - 1e-9 ? 0 : manaRate(state)) + '/s');
-  stock('wood', state.wood, woodCapacity(state), '+' + rateFmt(state.wood >= woodCapacity(state) - 1e-9 ? 0 : r.woodcut) + '/s', !!state.lumberyards);
-  stock('horseParts', state.horseParts, null, 'Every 5 corpses', state.processed >= 5 - 1e-9 || state.horseParts > 0 || state.forge);
-  stock('serpentParts', state.serpentParts, null, 'Every 8 corpses', state.processed >= 8 - 1e-9 || state.serpentParts > 0 || state.forge);
+  stock('wood', state.wood, woodCapacity(state), '+' + rateFmt(state.wood >= woodCapacity(state) - 1e-9 ? 0 : r.woodcut) + '/s', buildingCount(state, 'lumberyard') > 0);
+  stock('horseParts', state.horseParts, null, 'Every 5 corpses', state.processed >= 5 - 1e-9 || state.horseParts > 0 || forgeAvailable(state));
+  stock('serpentParts', state.serpentParts, null, 'Every 8 corpses', state.processed >= 8 - 1e-9 || state.serpentParts > 0 || forgeAvailable(state));
 
   set('grave-total', Math.floor(state.graves + 1e-9) + ' graves excavated');
   btn('dig').disabled = state.corpses + 1 > corpseCapacity(state) + 1e-9;
@@ -255,30 +361,25 @@ function render() {
   set('dig-rate', rateFmt(digging) + ' / ' + rateFmt(r.excavate) + ' corpse/s · ' + (digging < r.excavate ? 'Storage full' : 'Excavation'));
   set('process-rate', rateFmt(processing) + ' / ' + rateFmt(r.process) + ' corpse/s · ' +
     (processing < r.process ? 'Waiting for corpses' : state.bones >= capacity(state) - 1e-9 ? 'Bone store full; remains still recovered' : 'Dissection'));
-  set('wood-rate', rateFmt(r.woodcut) + ' wood/s capacity');
+  set('wood-rate', rateFmt(r.woodcut) + ' wood/s capacity' + (woodEfficiency(state)>1 ? ' · +' + Math.round((woodEfficiency(state)-1)*100) + '% mill efficiency' : ''));
   set('discovery', fmt(state.processed) + ' corpses processed. Every fifth yields equine remains; every eighth yields serpent remains. Discoveries count manual and automated processing.');
   set('gravehand-count', state.blueprints[0].count + ' Gravehands animated');
-  show('wood-action', !!state.lumberyards);
+  show('wood-action', buildingCount(state, 'lumberyard') > 0);
+  set('raise-cost',costText(animationCost(state,state.blueprints[0])));
+  set('recipe',costText(animationCost(state,draft())));
   let hint: string;
   if (!pop) hint = 'Excavate and process three corpses to collect six bone. Animate your first Gravehand; it will begin excavating for you.';
   else if (!r.excavate || !r.process) hint = 'Create an automated bone supply: assign at least one skeleton to excavation and another to dissection. You can process corpses manually while building your workforce.';
   else if (waiting) hint = waiting + ' undead await orders. Assign them in the workforce tab to grow production.';
-  else if (!state.ossuaries) hint = 'Build an ossuary to expand bone storage and unlock the skeleton forge.';
-  else if (!state.forge) hint = 'Construct the skeleton forge and design specialists from different anatomical components.';
-  else if (!state.lumberyards) hint = 'Construct a lumberyard to gather wood for bracing, storage and mana wells.';
+  else if (!buildingCount(state, 'ossuary')) hint = 'Select a vacant plot on the town map and build an ossuary to expand bone storage and unlock the skeleton forge.';
+  else if (!forgeAvailable(state)) hint = 'Select a vacant plot and construct the skeleton forge to design specialists from different anatomical components.';
+  else if (!buildingCount(state, 'lumberyard')) hint = 'Place a lumber mill on a vacant plot to gather wood for bracing, storage and mana wells.';
   else if (!r.woodcut) hint = 'Assign a woodcutter or gather wood manually to fund new buildings.';
   else hint = 'Experiment with specialist populations. Keep excavation and dissection balanced, then invest surplus bone and wood into your domain.';
   set('guidance', hint);
   show('go-workforce', pop > 0 && (waiting > 0 || !r.process || !r.excavate));
 
-  show('build-heading', pop > 0 || state.ossuaries > 0);
-  for (const kind of buildingKinds) {
-    const unlocked = buildingUnlocked(state, kind), count = buildingCount(state, kind);
-    show('building-' + kind, unlocked || count > 0);
-    set('count-' + kind, String(count));
-    btn('build-' + kind).disabled = !unlocked || !canAfford(state, buildings[kind].cost);
-    if (kind === 'forge') show('build-forge', !state.forge);
-  }
+  renderTown();
   set('workforce-total', pop + ' undead · ' + waiting + ' idle');
   el('job-summary').innerHTML = jobs.map(j => {
     const assigned = state.blueprints.reduce((n, b) => n + b.assigned[j], 0);
@@ -291,20 +392,20 @@ function render() {
     if (!b.count) return;
     set('workforce-count-' + i, b.count + ' undead · ' + idle(b) + ' idle');
     for (const j of jobs) {
-      show('allocation-' + i + '-' + j, j !== 'woodcut' || !!state.lumberyards);
+      show('allocation-' + i + '-' + j, j !== 'woodcut' || buildingCount(state, 'lumberyard') > 0);
       set('assigned-' + i + '-' + j, String(b.assigned[j]));
       btn('minus-' + i + '-' + j).disabled = !b.assigned[j];
-      btn('plus-' + i + '-' + j).disabled = idle(b) <= 0 || (j === 'woodcut' && !state.lumberyards);
+      btn('plus-' + i + '-' + j).disabled = idle(b) <= 0 || (j === 'woodcut' && !buildingCount(state, 'lumberyard'));
     }
   });
-  btn('assemble').disabled = !nameInput.value.trim() || !state.forge;
+  btn('assemble').disabled = !nameInput.value.trim() || !forgeAvailable(state);
   set('save-status', storageOK ? (storageNotice || 'Progress saved on this device') : 'Storage unavailable — progress will not persist');
 }
 function updateDraft() {
   const a = draft();
   el('draft-stats').innerHTML = statMarkup(a);
   el('draft-rates').innerHTML = rateMarkup(a);
-  set('recipe', costText(blueprintCost(a)));
+  set('recipe', costText(animationCost(state,a)));
   render();
 }
 btn('dig').onclick = () => change(excavate);
@@ -325,7 +426,7 @@ for (const slot of anatomySlots) el(slot).addEventListener('change', updateDraft
 nameInput.addEventListener('input', () => { set('message', ''); render(); });
 btn('reset').onclick = () => {
   if (confirm('Erase all Evergrave progress on this device?')) {
-    storageNotice = ''; tab = 'domain'; change(initial);
+    storageNotice = ''; tab = 'domain'; selected = {x:1,y:1}; change(initial);
   }
 };
 let last = performance.now();

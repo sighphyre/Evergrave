@@ -4,7 +4,7 @@ import {
   initial, excavate, processCorpse, manufacture, tick, build, decode, rates,
   design, assign, stats, jobRate, blueprintCost, humanAnatomy, idle, population,
   capacity, corpseCapacity, woodCapacity, manaCapacity, manaRate, gatherWood,
-  canManufacture, type State,
+  canManufacture, buildingCount, buildingLevels, buildingAt, forgeAvailable, plots, vacant, landmarks, upgrade, upgradeCost, animationCost, woodEfficiency, type State, type Building,
 } from './game.ts';
 
 const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`);
@@ -14,7 +14,8 @@ function manuallyHarvest(s: State, number: number): State {
 }
 const first = () => manufacture(manuallyHarvest(initial(), 3), 0);
 const two = () => assign(manufacture(manuallyHarvest(first(), 3), 0), 0, 'process', 1);
-const unlocked = (): State => build(build({ ...first(), bones: 30 }, 'ossuary'), 'forge');
+const construct = (s: State, kind: Building) => build(s, kind, plots.find(p => vacant(s,p))!);
+const unlocked = (): State => construct(construct({ ...first(), bones: 30 }, 'ossuary'), 'forge');
 const mixed = { skull: 'serpent', torso: 'braced', arms: 'reinforced', body: 'horse' } as const;
 
 describe('the first undead', () => {
@@ -172,31 +173,31 @@ describe('forge and populations', () => {
 
 describe('domain', () => {
   it('enforces prerequisites and deducts building costs', () => {
-    assert.equal(build(initial(), 'forge').forge, false);
+    assert.equal(forgeAvailable(construct(initial(), 'forge')), false);
     const s = { ...first(), bones: 30 };
-    assert.equal(build(s, 'forge'), s);
-    const n = build(build(s, 'ossuary'), 'forge');
+    assert.equal(construct(s, 'forge'), s);
+    const n = construct(construct(s, 'ossuary'), 'forge');
     assert.equal(n.bones, 0);
-    assert.equal(n.forge, true);
+    assert.equal(forgeAvailable(n), true);
     assert.equal(capacity(n), 80);
-    assert.equal(build(n, 'forge'), n);
+    assert.equal(construct(n, 'forge'), n);
   });
   it('unlocks woodcutting and caps timber production', () => {
-    const s = build({ ...two(), bones: 12 }, 'lumberyard');
-    assert.equal(s.lumberyards, 1);
+    const s = construct({ ...two(), bones: 12 }, 'lumberyard');
+    assert.equal(buildingCount(s,'lumberyard'), 1);
     assert.equal(gatherWood(s).wood, 1);
     const reassigned = assign(assign(s, 0, 'process', -1), 0, 'woodcut', 1);
     close(tick(reassigned, 10).wood, 3.5);
     assert.equal(tick(reassigned, 10000).wood, woodCapacity(s));
   });
   it('expands corpse and mana capacity and mana regeneration', () => {
-    const s = build({ ...first(), bones: 30 }, 'lumberyard');
-    const morgue = build({ ...s, wood: 25 }, 'crypt');
+    const s = construct({ ...first(), bones: 30 }, 'lumberyard');
+    const morgue = construct({ ...s, wood: 25 }, 'crypt');
     assert.equal(corpseCapacity(morgue), 30);
-    const well = build(morgue, 'well');
+    const well = construct(morgue, 'well');
     // Only 10 bone remain after the morgue, so this build must fail.
     assert.equal(well, morgue);
-    const n = build({ ...morgue, bones: 12 }, 'well');
+    const n = construct({ ...morgue, bones: 12 }, 'well');
     assert.equal(n.wood, 0);
     assert.equal(manaCapacity(n), 50);
     assert.equal(manaRate(n), .5);
@@ -206,20 +207,20 @@ describe('domain', () => {
 
 describe('save compatibility', () => {
   it('round trips a populated new world', () => {
-    const s = design(tick({ ...two(), forge: true }, 12.5), 'Beast', mixed);
+    const s = design(tick({ ...two(), town: unlocked().town }, 12.5), 'Beast', mixed);
     assert.deepEqual(decode(JSON.stringify(s)), s);
   });
   it('preserves old stockpiles, structures, and all old blueprint populations', () => {
     const legacy = { version: 1, bones: 57, mana: 25, graves: 42, ossuaries: 1, forge: true, horseParts: 5,
       workers: { human: 3, horse: 2 }, blueprints: [{ name: 'Centaur', body: 'horse', arms: 'reinforced', count: 4 }] };
     const s = decode(JSON.stringify(legacy));
-    assert.equal(s.version, 2);
+    assert.equal(s.version, 3);
     assert.equal(s.bones, 57);
     assert.equal(s.mana, 25);
     assert.equal(s.graves, 42);
     assert.equal(s.horseParts, 5);
-    assert.equal(s.forge, true);
-    assert.equal(s.ossuaries, 1);
+    assert.equal(forgeAvailable(s), true);
+    assert.equal(buildingCount(s,'ossuary'), 1);
     assert.equal(population(s), 9);
     assert.equal(s.blueprints[2].name, 'Centaur');
     assert.equal(s.blueprints[2].count, 4);
@@ -251,5 +252,113 @@ describe('save compatibility', () => {
     assert.equal(s.mana, 30);
     assert.equal(s.wood, 30);
     assert.equal(s.corpses, 10);
+  });
+});
+
+describe('town placement and independent upgrades', () => {
+  it('rejects invalid terrain, fixed landmarks, occupied plots, and insufficient resources', () => {
+    const s = { ...first(), bones: 30 };
+    for (const p of [{x:-1,y:0},{x:7,y:0},{x:2.5,y:0},...landmarks]) {
+      assert.equal(build(s,'ossuary',p),s);
+    }
+    const p = {x:0,y:0};
+    assert.equal(build(initial(),'ossuary',p).town.length,0);
+    const n=build(s,'ossuary',p);
+    assert.equal(n.town.length,1);
+    assert.equal(n.bones,20);
+    assert.equal(build(n,'lumberyard',p),n);
+    assert.equal(s.town.length,0);
+    assert.deepEqual(buildingAt(n,p),{...p,kind:'ossuary',level:1});
+  });
+  it('two mills are independent and upgrades change only the selected building', () => {
+    const p={x:0,y:0}, q={x:1,y:0};
+    let s=build(build({...two(),bones:30},'lumberyard',p),'lumberyard',q);
+    assert.equal(s.bones,6);
+    assert.equal(buildingCount(s,'lumberyard'),2);
+    assert.equal(woodCapacity(s),130);
+    assert.equal(woodEfficiency(s),1);
+    assert.equal(upgrade(s,p),s);
+    s={...s,bones:30,wood:10};
+    const cost=upgradeCost(buildingAt(s,p)!);
+    assert.deepEqual(cost,{bones:18,wood:5});
+    const u=upgrade(s,p);
+    assert.equal(u.bones,12);
+    assert.equal(u.wood,5);
+    assert.equal(buildingAt(u,p)!.level,2);
+    assert.equal(buildingAt(u,q)!.level,1);
+    assert.equal(buildingAt(s,p)!.level,1);
+    assert.equal(buildingCount(u,'lumberyard'),2);
+    assert.equal(buildingLevels(u,'lumberyard'),3);
+    assert.equal(woodCapacity(u),180);
+    close(woodEfficiency(u),1.15);
+    const assigned=assign(assign(u,0,'process',-1),0,'woodcut',1);
+    close(rates(assigned).woodcut,.35*1.15);
+    close(tick(assigned,10).wood,5+3.5*1.15);
+    assert.deepEqual(decode(JSON.stringify(assigned)),assigned);
+  });
+  it('upgrades all storage buildings and mana wells by their own levels', () => {
+    const s={...first(),bones:30,wood:30};
+    const oss=build(s,'ossuary',{x:0,y:0});
+    const mill=build({...oss,bones:30},'lumberyard',{x:1,y:0});
+    const morgue=build({...mill,bones:30},'crypt',{x:2,y:0});
+    const well=build({...morgue,bones:30,wood:30},'well',{x:3,y:0});
+    const u=upgrade({...well,bones:30,wood:30},{x:3,y:0});
+    assert.equal(manaCapacity(u),70);
+    assert.equal(manaRate(u),.75);
+    const v=upgrade({...u,bones:30,wood:30},{x:2,y:0});
+    assert.equal(corpseCapacity(v),50);
+    const w=upgrade({...v,bones:30},{x:0,y:0});
+    assert.equal(capacity(w),130);
+    assert.equal(w.town.length,4);
+  });
+  it('keeps forge unique, discounts animations and caps forge upgrades', () => {
+    let s=unlocked();
+    const p=s.town.find(b=>b.kind==='forge')!;
+    assert.equal(build(s,'forge',{x:6,y:6}),s);
+    s=upgrade({...s,bones:40,wood:20},p);
+    assert.equal(animationCost(s,humanAnatomy).mana,4);
+    const n=manufacture({...s,bones:6,mana:4},0);
+    assert.equal(n.mana,0);
+    for(let i=0;i<3;i++)s=upgrade({...s,bones:100,wood:100},p);
+    assert.equal(buildingAt(s,p)!.level,5);
+    assert.equal(animationCost(s,humanAnatomy).mana,1);
+    assert.equal(upgradeCost(buildingAt(s,p)!),null);
+    assert.equal(upgrade(s,p),s);
+  });
+  it('rejects duplicate coordinates, overlapping landmarks, unknown buildings, and invalid levels on load', () => {
+    const s=unlocked(), b=s.town[0];
+    for(const town of [[b,b],[{...b,...landmarks[0],kind:b.kind}],[{...b,kind:'invalid'}],[{...b,level:0}],[{...b,x:7}],[{...b,level:1.5}]]) {
+      assert.deepEqual(decode(JSON.stringify({...s,town})),initial());
+    }
+    assert.equal(upgrade(s,{x:6,y:6}),s);
+  });
+  it('migrates version 2 buildings individually with old capacities and workforce', () => {
+    const {town,version,...rest}=two();
+    const legacy={...rest,version:2,bones:95,mana:47,wood:72,corpses:15,ossuaries:2,forge:true,lumberyards:2,crypts:1,wells:1};
+    const s=decode(JSON.stringify(legacy));
+    assert.equal(s.version,3);
+    assert.equal(s.town.length,7);
+    assert.ok(s.town.every(b=>b.level===1));
+    assert.equal(capacity(s),130);
+    assert.equal(woodCapacity(s),130);
+    assert.equal(corpseCapacity(s),30);
+    assert.equal(manaCapacity(s),50);
+    assert.equal(s.bones,95);
+    assert.equal(s.wood,72);
+    assert.equal(s.mana,47);
+    assert.equal(s.corpses,15);
+    assert.equal(population(s),2);
+    assert.deepEqual(decode(JSON.stringify(s)),s);
+  });
+  it('preserves the effective building levels of a legacy town larger than the map', () => {
+    const {town,version,...rest}=two();
+    const s=decode(JSON.stringify({...rest,version:2,ossuaries:80,forge:true,lumberyards:10,crypts:7,wells:4}));
+    assert.equal(s.town.length,plots.length-landmarks.length);
+    assert.equal(buildingLevels(s,'ossuary'),80);
+    assert.equal(buildingLevels(s,'lumberyard'),10);
+    assert.equal(buildingLevels(s,'crypt'),7);
+    assert.equal(buildingLevels(s,'well'),4);
+    assert.equal(buildingLevels(s,'forge'),1);
+    assert.deepEqual(decode(JSON.stringify(s)),s);
   });
 });

@@ -26,3 +26,16 @@ All rates, costs and discovery thresholds are provisional. The current prototype
 - Lich progression, magical research, souls, durability consequences and conflict.
 
 Saves are local, migrate version 1 automatically, and do not accrue offline progress yet.
+
+## Prototype 3: A visible domain
+
+The domain is now a 7×7 isometric town with 46 developable plots and three permanent landmarks (graveyard, dissection grounds, and lich sanctum). Select a plot to construct or inspect a building. Every building persists as a kind, coordinate and individual level. The plot view fades structures to expose overlapping tiles for placement; zooming makes small touch targets easier to use.
+
+- Construction retains the previous costs and prerequisites.
+- Multiple copies of a repeatable building may occupy different plots. Each building can be independently upgraded, consuming resources without occupying another plot.
+- Every ossuary, morgue, mill and mana well level grants the original storage/generation benefit. Each mill upgrade beyond level one also grants +15% additive global woodcutting efficiency. A level-one mill still unlocks woodcutting.
+- The unique forge has five levels. Each level beyond the first reduces mana cost per animation by one, to a minimum of one mana. Base animation recipes remain otherwise unchanged.
+- Level-up costs grow with the current building level. Mill and forge upgrades also require timber.
+- Existing saves are automatically converted to buildings on free plots, preserving their effective capacity and generation. An oversized legacy town consolidates excess copies into upgraded buildings.
+
+Adjacency, travel, demolition, terrain restrictions beyond reserved landmarks, and per-building worker assignment are intentionally out of scope for this slice. Resources and labor still operate at the domain level.
