@@ -39,3 +39,12 @@ The domain is now a 7×7 isometric town with 46 developable plots and three perm
 - Existing saves are automatically converted to buildings on free plots, preserving their effective capacity and generation. An oversized legacy town consolidates excess copies into upgraded buildings.
 
 Adjacency, travel, demolition, terrain restrictions beyond reserved landmarks, and per-building worker assignment are intentionally out of scope for this slice. Resources and labor still operate at the domain level.
+
+## Prototype 4: Sanctum-first, map-only interaction
+
+- A fresh domain has only the Lich Sanctum, selected by default. Scavenge for corpses has a 20% independent chance of recovering one corpse per free attempt. No mana cost or cooldown. Hack a corpse to recover one bone; animate a Gravehand for the normal animation cost.
+- Build a graveyard or dissection grounds on any vacant plot for four bone each. A graveyard provides guaranteed manual excavation, and dissection grounds double the manual bone yield. Both have upgradable production efficiency (+20% base output per additional building level across the domain).
+- Without a graveyard, assigned gravediggers scavenge at 20% of their normal anatomical throughput. Without dissection grounds, dissectors work at 50% throughput and yield one bone per corpse. The first dedicated facility of each type restores the previous full worker rate and yield.
+- Anatomical discoveries still use the shared processing counter, including crude hacking.
+- No duplicate harvest panel: each manual action lives in its selected map object. The forge and workforce retain dedicated management views reachable from the map and navigation. The stockpile is a compact strip above the map.
+- Existing played saves automatically receive level-one graveyard and dissection buildings on their previous reserved coordinates, preserving their production capabilities and layout. Completely untouched saves begin with just the Sanctum. The town now has 48 developable plots.

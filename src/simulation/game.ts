@@ -11,7 +11,7 @@ export type Cost = Partial<Record<Resource, number>>;
 export const resourceLabels: Record<Resource, string> = { bones: 'bone', mana: 'mana', wood: 'wood', horseParts: 'equine remains', serpentParts: 'serpent remains' };
 export type Blueprint = Anatomy & { name: string; count: number; assigned: Record<Job, number> };
 export type State = {
-  version: 3; bones: number; mana: number; wood: number; corpses: number;
+  version: 4; bones: number; mana: number; wood: number; corpses: number;
   horseParts: number; serpentParts: number; graves: number; processed: number;
   town: PlacedBuilding[];
   blueprints: Blueprint[];
@@ -20,7 +20,7 @@ export type State = {
 const emptyJobs = (): Record<Job, number> => ({ excavate: 0, process: 0, woodcut: 0 });
 const blueprint = (name: string, anatomy: Anatomy, count = 0): Blueprint => ({ ...anatomy, name, count, assigned: emptyJobs() });
 export const initial = (): State => ({
-  version: 3, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
+  version: 4, bones: 0, mana: 10, wood: 0, corpses: 0, horseParts: 0, serpentParts: 0,
   graves: 0, processed: 0, town: [],
   blueprints: [blueprint('Gravehand', humanAnatomy), blueprint('Bonehauler', { ...humanAnatomy, body: 'horse' })],
 });
@@ -62,18 +62,20 @@ export const totalIdle = (s: State) => s.blueprints.reduce((total, b) => total +
 export const rates = (s: State): Record<Job, number> => {
   const result = emptyJobs();
   for (const b of s.blueprints) for (const j of jobs) result[j] += b.assigned[j] * jobRate(b, j);
+  result.excavate *= excavationEfficiency(s);
+  result.process *= dissectionEfficiency(s);
   result.woodcut *= woodEfficiency(s);
   return result;
 };
 
 // Corpse processing is a continuous flow. Anatomical discoveries are accumulated
 // on total throughput, not random rolls or per-tick events.
-function processAmount(s: State, amount: number): State {
+function processAmount(s: State, amount: number, boneYield: number): State {
   const processed = s.processed + amount;
   const discoveries = (every: number) => Math.floor((processed + 1e-9) / every) - Math.floor((s.processed + 1e-9) / every);
   return {
     ...s, processed,
-    bones: Math.min(capacity(s), s.bones + 2 * amount),
+    bones: Math.min(capacity(s), s.bones + boneYield * amount),
     horseParts: s.horseParts + discoveries(5),
     serpentParts: s.serpentParts + discoveries(8),
   };
@@ -89,19 +91,32 @@ export function tick(s: State, seconds: number): State {
   return processAmount({
     ...s,
     corpses: Math.max(0, Math.min(corpseCapacity(s), s.corpses + dug - processed)),
-    graves: s.graves + dug,
+    graves: s.graves + (buildingCount(s, 'graveyard') ? dug : 0),
     wood: Math.min(woodCapacity(s), s.wood + (buildingCount(s, 'lumberyard') ? r.woodcut * seconds : 0)),
     mana: Math.min(manaCapacity(s), s.mana + manaRate(s) * seconds),
-  }, processed);
+  }, processed, automatedBoneYield(s));
 }
 
+export const scavengeChance = .2;
+export const canCollectCorpse = (s: State) => s.corpses + 1 <= corpseCapacity(s) + 1e-9;
+export const canProcessCorpse = (s: State) => s.corpses >= 1 - 1e-9;
+// The caller supplies a uniform random roll, keeping simulation logic pure and testable.
+export function scavenge(s: State, roll: number): State {
+  if (!Number.isFinite(roll) || roll < 0 || roll >= 1) throw new RangeError('Invalid scavenging roll');
+  if (!canCollectCorpse(s) || roll >= scavengeChance) return s;
+  return { ...s, corpses: Math.min(corpseCapacity(s), s.corpses + 1) };
+}
+export function hackCorpse(s: State): State {
+  if (!canProcessCorpse(s)) return s;
+  return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 1);
+}
 export function excavate(s: State): State {
-  if (s.corpses + 1 > corpseCapacity(s) + 1e-9) return s;
+  if (!buildingCount(s, 'graveyard') || !canCollectCorpse(s)) return s;
   return { ...s, corpses: Math.min(corpseCapacity(s), s.corpses + 1), graves: s.graves + 1 };
 }
 export function processCorpse(s: State): State {
-  if (s.corpses < 1 - 1e-9) return s;
-  return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1);
+  if (!buildingCount(s, 'dissection') || !canProcessCorpse(s)) return s;
+  return processAmount({ ...s, corpses: Math.max(0, s.corpses - 1) }, 1, 2);
 }
 export function gatherWood(s: State): State {
   if (!buildingCount(s, 'lumberyard') || s.wood >= woodCapacity(s)) return s;
@@ -117,6 +132,8 @@ function spend(s: State, cost: Cost): State {
 }
 
 export const buildings = {
+  graveyard: { label: 'Graveyard', description: 'Reliable excavation · full gravedigger output', cost: { bones: 4 } },
+  dissection: { label: 'Dissection grounds', description: '2 bone per corpse · full dissector output', cost: { bones: 4 } },
   ossuary: { label: 'Ossuary', description: '+50 bone storage', cost: { bones: 10 } },
   forge: { label: 'Skeleton forge', description: 'Design and animate custom blueprints', cost: { bones: 20 } },
   lumberyard: { label: 'Lumber mill', description: 'Unlock woodcutters · +50 wood storage', cost: { bones: 12 } },
@@ -128,11 +145,10 @@ export type Plot = { x: number; y: number };
 export type PlacedBuilding = Plot & { kind: Building; level: number };
 export const townSize = 7;
 export const landmarks = [
-  { x: 1, y: 1, kind: 'graveyard', label: 'Abandoned graveyard' },
   { x: 3, y: 3, kind: 'sanctum', label: 'Lich sanctum' },
-  { x: 4, y: 2, kind: 'dissection', label: 'Dissection grounds' },
 ] as const;
 export type Landmark = typeof landmarks[number];
+const oldFacilities = [{x:1,y:1,kind:'graveyard',level:1},{x:4,y:2,kind:'dissection',level:1}] as const satisfies readonly PlacedBuilding[];
 export const plots: readonly Plot[] = Array.from({ length: townSize * townSize }, (_, i) => ({
   x: i % townSize, y: Math.floor(i / townSize),
 })).sort((a, b) => a.x + a.y - b.x - b.y || a.y - b.y);
@@ -146,6 +162,9 @@ export const vacant = (s: State, p: Plot) => validPlot(p) && !landmarkAt(p) && !
 export const buildingCount = (s: State, kind: Building) => s.town.filter(b => b.kind === kind).length;
 export const buildingLevels = (s: State, kind: Building) => s.town.reduce((n, b) => n + (b.kind === kind ? b.level : 0), 0);
 export const forgeAvailable = (s: State) => buildingCount(s, 'forge') > 0;
+export const excavationEfficiency = (s: State) => buildingLevels(s,'graveyard') ? 1 + .2 * (buildingLevels(s,'graveyard') - 1) : .2;
+export const dissectionEfficiency = (s: State) => buildingLevels(s,'dissection') ? 1 + .2 * (buildingLevels(s,'dissection') - 1) : .5;
+export const automatedBoneYield = (s: State) => buildingCount(s,'dissection') ? 2 : 1;
 // An extra mill provides storage. Refitting an existing mill additionally boosts all woodcutters.
 export const woodEfficiency = (s: State) => 1 + .15 * (buildingLevels(s, 'lumberyard') - buildingCount(s, 'lumberyard'));
 export const forgeDiscount = (s: State) => Math.max(0, buildingLevels(s, 'forge') - 1);
@@ -155,6 +174,7 @@ export function animationCost(s: State, a: Anatomy): Cost {
 }
 export function buildingUnlocked(s: State, kind: Building): boolean {
   switch (kind) {
+    case 'graveyard': case 'dissection': return true;
     case 'ossuary': case 'lumberyard': return population(s) > 0 || buildingCount(s, kind) > 0;
     case 'forge': return buildingCount(s, 'ossuary') > 0 && !forgeAvailable(s);
     case 'crypt': case 'well': return buildingCount(s, 'lumberyard') > 0;
@@ -249,18 +269,20 @@ function migrate(s: Legacy): State {
     b.assigned.process = b.count - b.assigned.excavate;
     if (b.count % 2) digFirst = !digFirst;
   }
-  return clamp(next);
+  return clamp(withLegacyFacilities(next));
 }
+type Version3 = Omit<State, 'version'> & { version: 3 };
+type LegacyBuilding = Exclude<Building,'graveyard'|'dissection'>;
 type Version2 = Omit<State, 'version' | 'town'> & {
   version: 2; ossuaries: number; forge: boolean; lumberyards: number; crypts: number; wells: number;
 };
 // Place existing buildings near the center, preserving the economic contribution of every
 // old building. If a legacy town is larger than the grid, merge excess copies into levels.
-function migrateTown(counts: Record<Building, number>): PlacedBuilding[] {
-  const free = plots.filter(p => !landmarkAt(p)).sort((a, b) =>
+function migrateTown(counts: Record<LegacyBuilding, number>): PlacedBuilding[] {
+  const free = plots.filter(p => !landmarkAt(p) && !oldFacilities.some(b => samePlot(b,p))).sort((a, b) =>
     Math.abs(a.x - 3) + Math.abs(a.y - 3) - Math.abs(b.x - 3) - Math.abs(b.y - 3) || a.x - b.x || a.y - b.y);
   const town: PlacedBuilding[] = [];
-  const kinds = Object.keys(counts) as Building[];
+  const kinds = Object.keys(counts) as LegacyBuilding[];
   const remaining = { ...counts };
   while (free.length && kinds.some(k => remaining[k] > 0)) {
     for (const kind of kinds) {
@@ -275,6 +297,12 @@ function migrateTown(counts: Record<Building, number>): PlacedBuilding[] {
     if (b) b.level += remaining[kind];
   }
   return town;
+}
+// Established domains already had these facilities as permanent landmarks.
+// Preserve both their locations and the old automation rates during migration.
+function withLegacyFacilities(s: State): State {
+  const played = s.town.length || population(s) || s.graves || s.processed || s.corpses || s.bones;
+  return played ? { ...s, town: [...s.town, ...oldFacilities.map(b => ({...b}))] } : s;
 }
 function validTown(town: PlacedBuilding[]): boolean {
   if (!Array.isArray(town) || town.length > plots.length - landmarks.length ||
@@ -297,14 +325,20 @@ function validEconomy(s: State): boolean {
 export function decode(raw: string | null): State {
   if (!raw) return initial();
   try {
-    const parsed = JSON.parse(raw) as State | Version2 | Legacy;
+    const parsed = JSON.parse(raw) as State | Version3 | Version2 | Legacy;
     if (parsed.version === 1) return migrate(parsed);
     let s: State;
     if (parsed.version === 2) {
       const { version, ossuaries, forge, lumberyards, crypts, wells, ...rest } = parsed;
       if (typeof forge !== 'boolean' || ![ossuaries, lumberyards, crypts, wells].every(integer)) return initial();
-      s = { ...rest, version: 3, town: migrateTown({ ossuary: ossuaries, forge: Number(forge), lumberyard: lumberyards, crypt: crypts, well: wells }) };
-    } else if (parsed.version === 3) s = parsed;
+      s = { ...rest, version: 4, town: migrateTown({ ossuary: ossuaries, forge: Number(forge), lumberyard: lumberyards, crypt: crypts, well: wells }) };
+      if (!validTown(s.town) || !validEconomy(s)) return initial();
+      s = withLegacyFacilities(s);
+    } else if (parsed.version === 3) {
+      s = { ...parsed, version: 4 };
+      if (!validTown(s.town) || !validEconomy(s) || s.town.some(b => b.kind === 'graveyard' || b.kind === 'dissection' || oldFacilities.some(p => samePlot(b,p)))) return initial();
+      s = withLegacyFacilities(s);
+    } else if (parsed.version === 4) s = parsed;
     else return initial();
     return validTown(s.town) && validEconomy(s) ? clamp(s) : initial();
   } catch { return initial(); }

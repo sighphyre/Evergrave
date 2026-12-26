@@ -149,7 +149,7 @@ function sprite(p:Plot,s:State,selected:Plot):string {
   const size=1+Math.min(.18,(level-1)*.075);
   const rim=level>1?`<path d="M-43 0L0-21 43 0 0 21Z" fill="none" stroke="#9ab889" stroke-width="1.2" opacity=".8"/>`:'';
   const badgeWidth=Math.max(26, 13+String(level).length*6);
-  const tag=b?`<g transform="translate(0 18)" pointer-events="none"><rect x="${-badgeWidth/2}" y="-8" width="${badgeWidth}" height="16" rx="4" fill="#17221a" stroke="${level>1?'#dcdda2':'#647862'}" stroke-width="1.15"/><text text-anchor="middle" y="3.7" font-size="10.5" font-weight="650" fill="#e3e9ce">L${level}</text></g>`:'';
+  const tag=b?`<g transform="translate(0 18)" pointer-events="none"><rect x="${-badgeWidth/2}" y="-8" width="${badgeWidth}" height="16" rx="4" fill="#17221a" stroke="${level>1?'#dcdda2':'#647862'}" stroke-width="1.15"/><text text-anchor="middle" y="3.7" font-size="10.5" font-weight="650" fill="#e3e9ce">L${level}</text></g>`:'<g transform="translate(0 18)" pointer-events="none"><rect x="-29" y="-8" width="58" height="16" rx="4" fill="#17221a" stroke="#a0b98c" stroke-width="1.1"/><text y="3.5" text-anchor="middle" font-size="10" font-weight="650" fill="#e3e9ce">Sanctum</text></g>';
   const edge=samePlot(p,selected)?'<path d="M-48 0L0 24 48 0" fill="none" stroke="#d0dfaa" stroke-width="2.3" pointer-events="none"/>':'';
   return `<g class="map-sprite" data-tile="${p.x},${p.y}" transform="translate(${x} ${y})" aria-hidden="true">${rim}<g transform="scale(${size})">${art[kind]()}</g>${edge}${tag}</g>`;
 }

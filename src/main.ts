@@ -1,10 +1,10 @@
 import {
-  initial, decode, excavate, processCorpse, gatherWood, build, tick, capacity,
+  initial, decode, scavenge, scavengeChance, hackCorpse, canCollectCorpse, canProcessCorpse, excavate, processCorpse, gatherWood, build, tick, capacity,
   corpseCapacity, woodCapacity, manaCapacity, manaRate, population, totalIdle,
   idle, rates, design, manufacture, canManufacture, canAfford, assign, jobs,
   jobLabels, stats, statLabels, jobRate, animationCost, buildings, buildingCount,
   buildingUnlocked, buildingAt, landmarkAt, plotLabel, validPlot, townSize, landmarks, plots,
-  forgeAvailable, forgeDiscount, woodEfficiency, upgradeCost, upgrade, resourceLabels, type Plot, type PlacedBuilding, type Anatomy, type Blueprint, type Building,
+  forgeAvailable, forgeDiscount, woodEfficiency, excavationEfficiency, dissectionEfficiency, automatedBoneYield, upgradeCost, upgrade, resourceLabels, type Plot, type PlacedBuilding, type Anatomy, type Blueprint, type Building,
   type Cost, type State, type Job, type Stats,
 } from './simulation/game.js';
 import { townMarkup } from './town-view.js';
@@ -18,7 +18,7 @@ let storageNotice = '';
 try {
   const raw = localStorage.getItem(key);
   state = decode(raw);
-  if (raw && [1, 2].includes(JSON.parse(raw)?.version)) storageNotice = 'Your existing domain has been placed on the town map.';
+  if (raw && [1,2,3].includes(JSON.parse(raw)?.version)) storageNotice = 'Your existing town and workforce have been preserved.';
 } catch { storageOK = false; }
 
 app.innerHTML = `
@@ -32,44 +32,18 @@ app.innerHTML = `
   <button id="forge-tab" aria-pressed="false">Skeleton forge <span id="forge-lock">· Locked</span></button>
 </nav>
 <div class="layout">
-  <aside class="panel ledger">
-    <h2>Stockpile</h2>
-    <div class="stock" id="stock"></div>
-    <div class="ledger-bottom"><h3>Production chain</h3>
-      <div class="chain"><span>Graves</span><span aria-hidden="true">↓</span><span>Corpses</span><span aria-hidden="true">↓</span><span>Bone &amp; remains</span><span aria-hidden="true">↓</span><span>Undead workforce</span></div>
-    </div>
-  </aside>
+  <aside class="panel ledger" aria-label="Stockpile"><div class="stock" id="stock"></div></aside>
   <div id="domain-view" class="views">
     <section class="panel town-panel">
       <div class="town-heading"><div><h2>The settlement</h2><p class="muted" id="town-count"></p></div><div class="map-controls"><button id="map-plan" class="quiet" aria-pressed="false">Plot view</button><button id="map-zoom" class="quiet" aria-pressed="false">Zoom in</button></div></div>
-      <div class="map-frame" id="map-frame"><div id="town-map"></div></div>
-      <div class="map-footer"><span><i class="legend-selected"></i> Selected plot</span><span>Tap a plot to build or upgrade</span></div>
-      <div id="plot-inspector" class="plot-inspector"></div>
+      <div class="town-body">
+        <div class="town-board">
+          <div class="map-frame" id="map-frame"><div id="town-map"></div></div>
+          <div class="map-footer"><span><i class="legend-selected"></i> Selected plot</span><span>Tap a building or vacant plot</span></div>
+        </div>
+        <div id="plot-inspector" class="plot-inspector"></div>
+      </div>
     </section>
-    <section class="panel next-step"><p class="eyebrow">YOUR NEXT STEP</p><p id="guidance"></p><button id="go-workforce" class="quiet" hidden>Open workforce →</button></section>
-    <div class="section-heading"><h2>Harvest</h2><span id="grave-total"></span></div>
-    <div class="action-grid">
-      <section class="panel action">
-        <span class="eyebrow">Graveyard</span><h3>Abandoned graves</h3><p>Exhume the forgotten dead.</p>
-        <button id="dig">Excavate grave <small>+1 corpse</small></button>
-        <p id="dig-rate" class="muted"></p>
-      </section>
-      <section class="panel action">
-        <span class="eyebrow">Dissection</span><h3>Harvest the remains</h3><p>Recover bone and the occasional exotic component.</p>
-        <button id="process">Process corpse <small>−1 corpse · +2 bone</small></button>
-        <p id="process-rate" class="muted"></p>
-        <details><summary>Anatomical discoveries</summary><p id="discovery"></p></details>
-      </section>
-      <section class="panel action" id="wood-action" hidden>
-        <span class="eyebrow">Lumber mill</span><h3>Deadwood grove</h3><p>Gather timber for your growing settlement.</p>
-        <button id="gather">Gather wood <small>+1 wood</small></button><p id="wood-rate" class="muted"></p>
-      </section>
-      <section class="panel action">
-        <span class="eyebrow">Necromancy</span><h3>Raise a Gravehand</h3><p>A simple human skeleton. Capable at any task.</p>
-        <button id="raise">Animate Gravehand <small id="raise-cost">6 bone · 5 mana</small></button><p id="gravehand-count" class="muted"></p>
-      </section>
-    </div>
-
   </div>
   <div id="workforce-view" class="views" hidden>
     <section class="panel"><div class="heading-row"><h2>Command the dead</h2><strong id="workforce-total"></strong></div>
@@ -106,7 +80,7 @@ const el = (id: string) => {
 };
 const btn = (id: string) => el(id) as HTMLButtonElement;
 const show = (id: string, visible: boolean) => { el(id).hidden = !visible; };
-const set = (id: string, value: string) => { el(id).textContent = value; };
+const set = (id: string, value: string) => { const node=el(id); if(node.textContent!==value) node.textContent=value; };
 const fmt = (n: number) => Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : n.toFixed(1);
 const rateFmt = (n: number) => n.toFixed(2);
 const costText = (cost: Cost) => (Object.keys(cost) as (keyof Cost)[]).map(r => cost[r] + ' ' + resourceLabels[r]).join(' · ');
@@ -160,7 +134,8 @@ function stock(id: typeof stockResources[number]['id'], value: number, max: numb
 }
 const buildingKinds = Object.keys(buildings) as Building[];
 // The selected tile is UI state; persisted coordinates and levels live in State.town.
-let selected: Plot = { x: 1, y: 1 };
+let selected: Plot = { x: 3, y: 3 };
+let sanctumStatus = '', scavengeAttempts = 0;
 let mapSignature = '', inspectorSignature = '';
 const tileKey = (p: Plot) => p.x + ',' + p.y;
 function selectPlot(p: Plot, focus = false) {
@@ -194,6 +169,8 @@ btn('map-zoom').onclick = () => {
 };
 function buildingBenefit(b: PlacedBuilding): string {
   switch (b.kind) {
+    case 'graveyard': return 'Guaranteed corpse recovery · '+Math.round(excavationEfficiency(state)*100)+'% excavation efficiency';
+    case 'dissection': return '2 bone per corpse · '+Math.round(dissectionEfficiency(state)*100)+'% processing efficiency';
     case 'ossuary': return '+' + (50*b.level) + ' bone storage';
     case 'crypt': return '+' + (20*b.level) + ' corpse storage';
     case 'well': return '+' + (20*b.level) + ' mana storage · +' + rateFmt(.25*b.level) + ' mana/s';
@@ -203,6 +180,8 @@ function buildingBenefit(b: PlacedBuilding): string {
 }
 function upgradeBenefit(b: PlacedBuilding): string {
   switch (b.kind) {
+    case 'graveyard': return '+20% base excavation speed across the domain';
+    case 'dissection': return '+20% base processing speed across the domain';
     case 'ossuary': return '+50 bone storage';
     case 'crypt': return '+20 corpse storage';
     case 'well': return '+20 mana storage · +0.25 mana/s';
@@ -212,12 +191,25 @@ function upgradeBenefit(b: PlacedBuilding): string {
 }
 function lockReason(kind: Building): string {
   switch (kind) {
+    case 'graveyard': case 'dissection': return '';
     case 'ossuary': case 'lumberyard': return 'Animate a Gravehand first';
     case 'forge': return forgeAvailable(state) ? 'Already built · select it on the map' : 'Requires an ossuary';
     case 'crypt': case 'well': return 'Requires a lumber mill';
   }
 }
-function renderTown() {
+function sanctumHint(): string {
+  if (!buildingCount(state,'graveyard')) return 'Collect four bone, then select a vacant plot to build a graveyard for reliable corpses.';
+  if (!buildingCount(state,'dissection')) return 'Build dissection grounds on a vacant plot to recover twice as much bone.';
+  if (!population(state)) return 'Animate a Gravehand. Your first undead starts gathering corpses automatically.';
+  if (totalIdle(state)) return totalIdle(state)+' undead await assignments.';
+  const r=rates(state);
+  if (!r.process || !r.excavate) return 'Command one undead to gather corpses and another to process them.';
+  if (!buildingCount(state,'ossuary')) return 'Build an ossuary to unlock the skeleton forge.';
+  if (!forgeAvailable(state)) return 'Place a skeleton forge to design specialist undead.';
+  if (!buildingCount(state,'lumberyard')) return 'Build a lumber mill to unlock woodcutting.';
+  return 'Your domain grows. Improve buildings and assign specialists to increase production.';
+}
+function renderTown(r: Record<Job,number>, digging: number, processing: number) {
   const label=plotLabel(selected), b=buildingAt(state,selected), l=landmarkAt(selected);
   const mapKey=JSON.stringify(state.town)+'|'+label;
   if (mapKey!==mapSignature) {
@@ -231,37 +223,87 @@ function renderTown() {
     const inspector=el('plot-inspector');
     if (b) {
       const cost=upgradeCost(b);
+      const operations: Partial<Record<Building,string>> = {
+        graveyard: '<button id="inspect-excavate">Excavate grave<small>Guaranteed +1 corpse</small></button><p class="muted" id="facility-flow"></p>',
+        dissection: '<button id="inspect-process">Process corpse<small>−1 corpse · +2 bone</small></button><p class="muted" id="facility-flow"></p><details><summary>Anatomical discoveries</summary><p id="discovery"></p></details>',
+        lumberyard: '<button id="inspect-gather">Gather wood<small>+1 wood</small></button><p class="muted" id="facility-flow"></p>',
+        forge: '<button id="inspect-forge">Open skeleton forge →</button>',
+      };
       inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>${buildings[b.kind].label}</h3></div><span class="level-badge">Level ${b.level}</span></div>
         <p class="building-effect">${buildingBenefit(b)}</p>
-        ${cost?`<div class="upgrade-preview"><span>Next level · ${upgradeBenefit(b)}</span><strong>${costText(cost)}</strong></div><button id="upgrade-building">Upgrade to level ${b.level+1}</button>`:'<p class="muted">Maximum level reached.</p>'}
-        ${b.kind==='forge'?'<button id="inspect-forge" class="quiet">Open skeleton forge →</button>':b.kind==='lumberyard'?'<button id="inspect-gather" class="quiet">Gather wood · +1 wood</button>':''}`;
+        ${operations[b.kind]??''}
+        <div class="upgrade-section">
+          ${cost?`<div class="upgrade-preview"><span>Next level · ${upgradeBenefit(b)}</span><strong>${costText(cost)}</strong></div><button id="upgrade-building">Upgrade to level ${b.level+1}</button>`:'<p class="muted">Maximum level reached.</p>'}
+        </div>`;
       if(cost) btn('upgrade-building').onclick=()=>change(s=>upgrade(s,selected));
       if(b.kind==='forge') btn('inspect-forge').onclick=()=>navigate('forge');
       if(b.kind==='lumberyard') btn('inspect-gather').onclick=()=>change(gatherWood);
+      if(b.kind==='graveyard') btn('inspect-excavate').onclick=()=>change(excavate);
+      if(b.kind==='dissection') btn('inspect-process').onclick=()=>change(processCorpse);
     } else if (l) {
-      const info = {
-        graveyard: ['Exhume the forgotten dead.', 'Excavate grave', '+1 corpse'],
-        sanctum: ['Your seat of power. Animate undead to serve the domain.', 'Animate Gravehand', costText(animationCost(state, state.blueprints[0]))],
-        dissection: ['Recover bone and rare anatomical components from remains.', 'Process corpse', '−1 corpse · +2 bone'],
-      }[l.kind];
-      inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>${l.label}</h3></div><span class="level-badge landmark-badge">Landmark</span></div>
-        <p class="muted">${info[0]}</p><button id="landmark-action">${info[1]}<small>${info[2]}</small></button>`;
-      btn('landmark-action').onclick=()=>change(l.kind==='graveyard'?excavate:l.kind==='dissection'?processCorpse:s=>manufacture(s,0));
+      inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>Lich Sanctum</h3></div><span class="level-badge landmark-badge">Sanctum</span></div>
+        <p class="muted" id="sanctum-hint"></p>
+        <div class="ability-grid">
+          <button id="scavenge">Scavenge for corpses<small>${Math.round(scavengeChance*100)}% chance of +1 corpse</small></button>
+          <button id="hack">Hack corpse<small>−1 corpse · +1 bone</small></button>
+          <button id="raise">Animate Gravehand<small id="raise-cost"></small></button>
+        </div>
+        <p class="action-feedback" id="sanctum-status" role="status" aria-live="polite"></p>
+        <button id="inspect-workforce" class="quiet">Command undead →</button>`;
+      btn('scavenge').onclick=()=>{
+        const next=scavenge(state,Math.random());
+        scavengeAttempts++;
+        sanctumStatus='Search '+scavengeAttempts+' · '+(next===state?'Nothing found.':'Recovered a corpse!');
+        change(()=>next);
+      };
+      btn('hack').onclick=()=>{
+        const next=hackCorpse(state);
+        if(next!==state) sanctumStatus=next.bones>state.bones?'Recovered bone from the remains.':'Bone storage full. Remains recovered.';
+        change(()=>next);
+      };
+      btn('raise').onclick=()=>{
+        const next=manufacture(state,0);
+        if(next!==state) sanctumStatus='A Gravehand rises to serve you.';
+        change(()=>next);
+      };
+      btn('inspect-workforce').onclick=()=>navigate('workforce');
     } else {
+      const available=buildingKinds.filter(kind=>buildingUnlocked(state,kind));
+      const locked=buildingKinds.filter(kind=>!buildingUnlocked(state,kind));
+      const buildOption=(kind:Building)=>{
+        const info=buildings[kind], unlocked=buildingUnlocked(state,kind);
+        return `<button class="build-option" id="place-${kind}"><strong>${info.label}</strong><span>${unlocked?info.description:lockReason(kind)}</span><small>${costText(info.cost)}</small></button>`;
+      };
       inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>Vacant ground</h3></div></div>
-        <div class="build-options">${buildingKinds.map(kind=>{
-          const info=buildings[kind], unlocked=buildingUnlocked(state,kind);
-          return `<button class="build-option" id="place-${kind}"><strong>${info.label}</strong><span>${unlocked?info.description:lockReason(kind)}</span><small>${costText(info.cost)}</small></button>`;
-        }).join('')}</div>`;
+        <div class="build-options">${available.map(buildOption).join('')}</div>
+        ${locked.length?`<details class="locked-buildings"><summary>Locked structures (${locked.length})</summary><div class="build-options">${locked.map(buildOption).join('')}</div></details>`:''}`;
       for(const kind of buildingKinds) btn('place-'+kind).onclick=()=>change(s=>build(s,kind,selected));
     }
   }
   if (b) {
     const cost=upgradeCost(b);
     if(cost) btn('upgrade-building').disabled=!canAfford(state,cost);
-    if(b.kind==='lumberyard') btn('inspect-gather').disabled=state.wood>=woodCapacity(state);
+    if(b.kind==='lumberyard') {
+      btn('inspect-gather').disabled=state.wood>=woodCapacity(state);
+      set('facility-flow',rateFmt(r.woodcut)+' wood/s domain output');
+    }
+    if(b.kind==='graveyard') {
+      btn('inspect-excavate').disabled=!canCollectCorpse(state);
+      set('facility-flow',rateFmt(digging)+' / '+rateFmt(r.excavate)+' corpse/s · '+Math.floor(state.graves+1e-9)+' graves excavated');
+    }
+    if(b.kind==='dissection') {
+      btn('inspect-process').disabled=!canProcessCorpse(state);
+      set('facility-flow',rateFmt(processing)+' / '+rateFmt(r.process)+' corpse/s · '+(processing<r.process?'Waiting for corpses':'Dissection'));
+      set('discovery',fmt(state.processed)+' corpses processed. Every fifth yields equine remains; every eighth yields serpent remains.');
+    }
   } else if(l) {
-    btn('landmark-action').disabled=l.kind==='graveyard'?state.corpses+1>corpseCapacity(state)+1e-9:l.kind==='dissection'?state.corpses<1-1e-9:!canManufacture(state,0);
+    btn('scavenge').disabled=!canCollectCorpse(state);
+    btn('hack').disabled=!canProcessCorpse(state);
+    btn('raise').disabled=!canManufacture(state,0);
+    set('raise-cost',costText(animationCost(state,state.blueprints[0])));
+    set('sanctum-status',sanctumStatus);
+    set('sanctum-hint',sanctumHint());
+    show('inspect-workforce',population(state)>0);
   } else for (const kind of buildingKinds) btn('place-'+kind).disabled=!buildingUnlocked(state,kind)||!canAfford(state,buildings[kind].cost);
 }
 
@@ -347,43 +389,19 @@ function render() {
   const digging = state.corpses < corpseCapacity(state) - 1e-9 ? r.excavate : Math.min(r.excavate, r.process);
   const net = digging - processing;
   stock('corpses', state.corpses, corpseCapacity(state), (net >= 0 ? '+' : '−') + rateFmt(Math.abs(net)) + '/s net');
-  stock('bones', state.bones, capacity(state), '+' + rateFmt(state.bones >= capacity(state) - 1e-9 ? 0 : processing * 2) + '/s');
+  stock('bones', state.bones, capacity(state), '+' + rateFmt(state.bones >= capacity(state) - 1e-9 ? 0 : processing * automatedBoneYield(state)) + '/s');
   stock('mana', state.mana, manaCapacity(state), '+' + rateFmt(state.mana >= manaCapacity(state) - 1e-9 ? 0 : manaRate(state)) + '/s');
   stock('wood', state.wood, woodCapacity(state), '+' + rateFmt(state.wood >= woodCapacity(state) - 1e-9 ? 0 : r.woodcut) + '/s', buildingCount(state, 'lumberyard') > 0);
   stock('horseParts', state.horseParts, null, 'Every 5 corpses', state.processed >= 5 - 1e-9 || state.horseParts > 0 || forgeAvailable(state));
   stock('serpentParts', state.serpentParts, null, 'Every 8 corpses', state.processed >= 8 - 1e-9 || state.serpentParts > 0 || forgeAvailable(state));
 
-  set('grave-total', Math.floor(state.graves + 1e-9) + ' graves excavated');
-  btn('dig').disabled = state.corpses + 1 > corpseCapacity(state) + 1e-9;
-  btn('process').disabled = state.corpses < 1 - 1e-9;
-  btn('raise').disabled = !canManufacture(state, 0);
-  btn('gather').disabled = state.wood >= woodCapacity(state);
-  set('dig-rate', rateFmt(digging) + ' / ' + rateFmt(r.excavate) + ' corpse/s · ' + (digging < r.excavate ? 'Storage full' : 'Excavation'));
-  set('process-rate', rateFmt(processing) + ' / ' + rateFmt(r.process) + ' corpse/s · ' +
-    (processing < r.process ? 'Waiting for corpses' : state.bones >= capacity(state) - 1e-9 ? 'Bone store full; remains still recovered' : 'Dissection'));
-  set('wood-rate', rateFmt(r.woodcut) + ' wood/s capacity' + (woodEfficiency(state)>1 ? ' · +' + Math.round((woodEfficiency(state)-1)*100) + '% mill efficiency' : ''));
-  set('discovery', fmt(state.processed) + ' corpses processed. Every fifth yields equine remains; every eighth yields serpent remains. Discoveries count manual and automated processing.');
-  set('gravehand-count', state.blueprints[0].count + ' Gravehands animated');
-  show('wood-action', buildingCount(state, 'lumberyard') > 0);
-  set('raise-cost',costText(animationCost(state,state.blueprints[0])));
   set('recipe',costText(animationCost(state,draft())));
-  let hint: string;
-  if (!pop) hint = 'Excavate and process three corpses to collect six bone. Animate your first Gravehand; it will begin excavating for you.';
-  else if (!r.excavate || !r.process) hint = 'Create an automated bone supply: assign at least one skeleton to excavation and another to dissection. You can process corpses manually while building your workforce.';
-  else if (waiting) hint = waiting + ' undead await orders. Assign them in the workforce tab to grow production.';
-  else if (!buildingCount(state, 'ossuary')) hint = 'Select a vacant plot on the town map and build an ossuary to expand bone storage and unlock the skeleton forge.';
-  else if (!forgeAvailable(state)) hint = 'Select a vacant plot and construct the skeleton forge to design specialists from different anatomical components.';
-  else if (!buildingCount(state, 'lumberyard')) hint = 'Place a lumber mill on a vacant plot to gather wood for bracing, storage and mana wells.';
-  else if (!r.woodcut) hint = 'Assign a woodcutter or gather wood manually to fund new buildings.';
-  else hint = 'Experiment with specialist populations. Keep excavation and dissection balanced, then invest surplus bone and wood into your domain.';
-  set('guidance', hint);
-  show('go-workforce', pop > 0 && (waiting > 0 || !r.process || !r.excavate));
-
-  renderTown();
+  renderTown(r,digging,processing);
   set('workforce-total', pop + ' undead · ' + waiting + ' idle');
   el('job-summary').innerHTML = jobs.map(j => {
     const assigned = state.blueprints.reduce((n, b) => n + b.assigned[j], 0);
-    return `<div><span>${jobLabels[j]}s · ${assigned}</span><strong>${rateFmt(r[j])} <small>${jobUnit[j]}</small></strong></div>`;
+    const efficiency=j==='excavate'?excavationEfficiency(state):j==='process'?dissectionEfficiency(state):woodEfficiency(state);
+    return `<div><span>${jobLabels[j]}s · ${assigned}</span><strong>${rateFmt(r[j])} <small>${jobUnit[j]}</small></strong><span>${Math.round(efficiency*100)}% facility efficiency</span></div>`;
   }).join('');
   syncCards();
   state.blueprints.forEach((b, i) => {
@@ -408,12 +426,8 @@ function updateDraft() {
   set('recipe', costText(animationCost(state,a)));
   render();
 }
-btn('dig').onclick = () => change(excavate);
-btn('process').onclick = () => change(processCorpse);
-btn('gather').onclick = () => change(gatherWood);
-btn('raise').onclick = () => change(s => manufacture(s, 0));
 btn('domain-tab').onclick = () => navigate('domain');
-btn('workforce-tab').onclick = btn('go-workforce').onclick = () => navigate('workforce');
+btn('workforce-tab').onclick = () => navigate('workforce');
 btn('forge-tab').onclick = () => navigate('forge');
 btn('assemble').onclick = () => {
   const next = design(state, nameInput.value, draft());
@@ -426,7 +440,7 @@ for (const slot of anatomySlots) el(slot).addEventListener('change', updateDraft
 nameInput.addEventListener('input', () => { set('message', ''); render(); });
 btn('reset').onclick = () => {
   if (confirm('Erase all Evergrave progress on this device?')) {
-    storageNotice = ''; tab = 'domain'; selected = {x:1,y:1}; change(initial);
+    storageNotice = ''; sanctumStatus = ''; scavengeAttempts=0; tab = 'domain'; selected = {x:3,y:3}; change(initial);
   }
 };
 let last = performance.now();
