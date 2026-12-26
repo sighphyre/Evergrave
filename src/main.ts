@@ -1,5 +1,4 @@
-import './style.css';
-import { initial, decode, excavate, raise, build, tick, capacity, rate, design, manufacture, blueprintCost, blueprintRate, type Blueprint, type Body, type State } from './simulation/game';
+import { initial, decode, excavate, raise, build, tick, capacity, rate, design, manufacture, blueprintCost, blueprintRate, type Blueprint, type Body, type State } from './simulation/game.js';
 const app = document.querySelector<HTMLElement>('#app');
 if (!app) throw new Error('Missing app root');
 const key = 'evergrave.save.v1';

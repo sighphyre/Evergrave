@@ -4,10 +4,6 @@ A necromancy-themed incremental automation game inspired by *Kittens Game*.
 
 ## Development
 
-Use Node.js 22 (`.nvmrc`). Run `npm ci`, `npm run dev`, `npm test`, `npm run typecheck`, or `npm run build`.
+Node.js 22 and TypeScript 5.8.3 on PATH are the only requirements. If needed, install the compiler with `npm install --global typescript@5.8.3`. No project dependencies or npm install required. Run `npm test`, `npm run typecheck`, `npm run build`, or `npm run dev` (serves a freshly built snapshot; rebuild after edits).
 
 See [architecture](ARCHITECTURE.md) and [game design](DESIGN.md).
-
-## First milestone: The First Skeleton
-
-Excavate graves to collect bones, raise a skeleton to automate excavation, and preserve progress between sessions.

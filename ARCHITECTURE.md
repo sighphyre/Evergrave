@@ -1,9 +1,8 @@
 # Architecture
 
-- `src/simulation/`: pure deterministic domain logic. No DOM, storage, wall clock, or implicit randomness. Time and future random inputs are supplied by callers.
-- `src/main.ts`: browser composition and rendering. The UI must not own game rules.
-- Tests live alongside modules and run headlessly with Vitest.
-
-Strict TypeScript; prefer explicit units and immutable state transitions. Test game rules and edge cases. Introduce abstractions only when needed. Save schema versioning and migration will be implemented with persistence.
-
-GitHub Actions validates pull requests and main. Successful main builds deploy static assets to GitHub Pages. Commit the npm lockfile and use `npm ci`.
+- `src/simulation/`: pure deterministic domain logic; no DOM, storage or implicit clock.
+- `src/main.ts`: browser composition and rendering.
+- Tests use native Node test runner and TypeScript stripping. Production sources are strictly typechecked with tsc; test sources are executed rather than typechecked.
+- Native browser ES modules use explicit `.js` import paths; tests import `.ts` sources directly.
+- Build emits static files to dist and copies HTML/CSS. No bundler or project dependencies.
+- GitHub Actions installs the pinned external compiler, validates and deploys main to Pages.
