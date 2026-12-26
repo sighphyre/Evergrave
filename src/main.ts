@@ -8,6 +8,8 @@ import {
   type Cost, type State, type Job, type Stats, samePlot,
 } from './simulation/game.js';
 import { townMarkup, selectTownPlot } from './town-view.js';
+import { bindTap } from './input.js';
+import { inputDiagnostics } from './input-diagnostics.js';
 
 const app = document.querySelector<HTMLElement>('#app');
 if (!app) throw new Error('Missing app root');
@@ -70,7 +72,8 @@ app.innerHTML = `
     <div class="views" id="blueprints"></div>
   </div>
 </div>
-<footer><span id="save-status"></span><button id="reset" class="quiet">Reset progress</button></footer>
+<footer><div><span id="save-status"></span> <span id="build-id"></span></div><button id="reset" class="quiet">Reset progress</button></footer>
+<output id="input-diagnostics" hidden></output>
 `;
 
 const el = (id: string) => {
@@ -79,10 +82,24 @@ const el = (id: string) => {
   return result;
 };
 const btn = (id: string) => el(id) as HTMLButtonElement;
+const perfParams = new URLSearchParams(location.search);
+const perfEnabled = perfParams.get('perf') === '1';
+const diagnostics = inputDiagnostics(el('input-diagnostics'), perfEnabled);
+if (perfEnabled) app.classList.add('diagnostics-enabled');
+if (perfEnabled && perfParams.get('map') === 'off') app.classList.add('diagnostics-no-map');
+el('build-id').textContent = '· Build ' + (document.querySelector<HTMLMetaElement>('meta[name="evergrave-build"]')?.content || 'dev');
+function actionTap(id: string, action: () => void) {
+  bindTap(btn(id), event => diagnostics.activate(id, event, action));
+}
 const show = (id: string, visible: boolean) => { const node=el(id), hidden=!visible; if(node.hidden!==hidden) node.hidden=hidden; };
 const disable = (id: string, disabled: boolean) => { const node=btn(id); if(node.disabled!==disabled) node.disabled=disabled; };
 const attr = (id: string, name: string, value: string) => { const node=el(id); if(node.getAttribute(name)!==value) node.setAttribute(name,value); };
-const set = (id: string, value: string) => { const node=el(id); if(node.textContent!==value) node.textContent=value; };
+const set = (id: string, value: string) => {
+  const node=el(id), text=node.firstChild;
+  if (node.textContent===value) return;
+  if (text?.nodeType===Node.TEXT_NODE && !text.nextSibling) text.nodeValue=value;
+  else node.textContent=value;
+};
 const fmt = (n: number) => Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : n.toFixed(1);
 const rateFmt = (n: number) => n.toFixed(2);
 const costText = (cost: Cost) => (Object.keys(cost) as (keyof Cost)[]).map(r => cost[r] + ' ' + resourceLabels[r]).join(' · ');
@@ -174,11 +191,11 @@ function selectPlot(p: Plot, focus = false) {
   if (!samePlot(selected,p)) { selected=p; render(); }
   if (focus) el('town-map').querySelector<SVGElement>('[role="button"][data-tile="' + tileKey(p) + '"]')?.focus({preventScroll:true});
 }
-el('town-map').addEventListener('click', event => {
+bindTap(el('town-map'), event => {
   const tile = (event.target as Element).closest('[data-tile]');
   if (!tile) return;
   const [x,y] = tile.getAttribute('data-tile')!.split(',').map(Number);
-  selectPlot({x,y});
+  diagnostics.activate('Plot '+plotLabel({x,y}), event, () => selectPlot({x,y}));
 });
 el('town-map').addEventListener('contextmenu', event => event.preventDefault());
 el('town-map').addEventListener('keydown', event => {
@@ -273,9 +290,9 @@ function renderTown(r: Record<Job,number>, digging: number, processing: number) 
         </div>`;
       if(cost) btn('upgrade-building').onclick=()=>change(s=>upgrade(s,selected));
       if(b.kind==='forge') btn('inspect-forge').onclick=()=>navigate('forge');
-      if(b.kind==='lumberyard') btn('inspect-gather').onclick=()=>change(gatherWood);
-      if(b.kind==='graveyard') btn('inspect-excavate').onclick=()=>change(excavate);
-      if(b.kind==='dissection') btn('inspect-process').onclick=()=>change(processCorpse);
+      if(b.kind==='lumberyard') actionTap('inspect-gather',()=>change(gatherWood));
+      if(b.kind==='graveyard') actionTap('inspect-excavate',()=>change(excavate));
+      if(b.kind==='dissection') actionTap('inspect-process',()=>change(processCorpse));
     } else if (l) {
       inspector.innerHTML=`<div class="heading-row"><div><p class="eyebrow">Plot ${label}</p><h3>Lich Sanctum</h3></div><span class="level-badge landmark-badge">Sanctum</span></div>
         <p class="muted" id="sanctum-hint"></p>
@@ -286,18 +303,18 @@ function renderTown(r: Record<Job,number>, digging: number, processing: number) 
         </div>
         <p class="action-feedback" id="sanctum-status" role="status" aria-live="polite"></p>
         <button id="inspect-workforce" class="quiet">Command undead →</button>`;
-      btn('scavenge').onclick=()=>{
+      actionTap('scavenge',()=>{
         const next=scavenge(state,Math.random());
         scavengeAttempts++;
         sanctumStatus='Search '+scavengeAttempts+' · '+(next===state?'Nothing found.':'Recovered a corpse!');
         if(next===state) set('sanctum-status',sanctumStatus);
         else change(()=>next);
-      };
-      btn('hack').onclick=()=>{
+      });
+      actionTap('hack',()=>{
         const next=hackCorpse(state);
         if(next!==state) sanctumStatus=next.bones>state.bones?'Recovered bone from the remains.':'Bone storage full. Remains recovered.';
         change(()=>next);
-      };
+      });
       btn('raise').onclick=()=>{
         const next=manufacture(state,0);
         if(next!==state) sanctumStatus='A Gravehand rises to serve you.';
@@ -510,6 +527,15 @@ btn('reset').onclick = () => {
     storageNotice = ''; sanctumStatus = ''; scavengeAttempts=0; tab = 'domain'; selected = {x:3,y:3}; change(initial);
   }
 };
+let queuedRender = false;
+function scheduleRender() {
+  if (queuedRender || document.hidden) return;
+  queuedRender = true;
+  requestAnimationFrame(() => {
+    queuedRender = false;
+    if (!document.hidden) render();
+  });
+}
 let last=performance.now();
 setInterval(()=>{
   const now=performance.now();
@@ -517,7 +543,7 @@ setInterval(()=>{
   last=now;
   if(next!==state) {
     state=next;
-    if(!document.hidden) render();
+    scheduleRender();
   }
 },250);
 setInterval(scheduleSave,2000);

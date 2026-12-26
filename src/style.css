@@ -207,3 +207,12 @@ footer { margin-top:.5rem; }
   .plot-inspector h3 { font-size:1.17rem; }
 }
 .job-summary .job-rate-value { display: inline; font-size: inherit; color: inherit; margin: 0; }
+
+/* Keep the static vector scene in its own paint/compositing boundary, separate
+   from the changing ledger and actions. No animation or per-tap layer creation. */
+.map-frame { contain: layout paint; transform: translateZ(0); }
+.ledger, .plot-inspector { contain: layout paint; }
+.action-feedback { min-height: 3em; font-variant-numeric: tabular-nums; }
+#input-diagnostics { position: fixed; z-index: 100; inset: auto 0 0; padding: .45rem .65rem; color: #dbe2d3; background: #101512; border-top: 1px solid #73936c; font: 12px/1.35 monospace; white-space: pre-wrap; pointer-events: none; }
+.diagnostics-enabled { padding-bottom: 8rem; }
+.diagnostics-no-map #town-map { visibility: hidden; }

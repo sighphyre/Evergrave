@@ -18,3 +18,10 @@
 - Map and button touch targets use native scrolling and suppress browser tap highlighting and text selection; keyboard navigation remains supported.
 
 A mobile-sized Chromium smoke benchmark (390 × 844, 6× CPU throttling, 35 buildings and 24 blueprints) measured median click-handler duration dropping from 87.2 to 6.8 ms for plot selection and 8.3 to 0.9 ms for unsuccessful scavenging. The benchmark is a desktop browser approximation, not a physical phone measurement. Touch regression checks covered both scavenging outcomes, selection, construction, workforce assignment, scrolling, keyboard focus and persistence.
+
+### Touch delivery and device diagnostics
+
+- Manual gathering and map selection handle primary touch/pen pointer release directly, without waiting for the compatibility click. A gesture that moves beyond 12 CSS pixels, is cancelled, or becomes multitouch is ignored. Native mouse/keyboard clicks still work; compatibility clicks cannot repeat the gameplay action.
+- The SVG map has a persistent paint/compositing boundary, separate from the changing resources and inspector. Simulation-driven rendering is scheduled at most once per animation frame, rather than executed directly in its interval callback.
+- Builds use a versioned asset directory, including the full module graph and CSS, and show the build identifier in the footer.
+- Open `?perf=1` for opt-in device timing: event delivery, handler execution, an approximate two-frame rendering opportunity, compatibility-click delivery delay and longest observed main-thread task. `?perf=1&map=off` keeps the same layout and simulation but hides SVG painting for an A/B check. The two-frame measurement is not a hardware presentation timestamp; the timing panel itself adds a small amount of diagnostic work.
