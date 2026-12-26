@@ -88,13 +88,19 @@ export function tick(s: State, seconds: number): State {
   // excavation pauses rather than inventing discarded corpses.
   const processed = Math.min(r.process * seconds, s.corpses + r.excavate * seconds);
   const dug = Math.min(r.excavate * seconds, corpseCapacity(s) - s.corpses + processed);
-  return processAmount({
+  const next = processAmount({
     ...s,
     corpses: Math.max(0, Math.min(corpseCapacity(s), s.corpses + dug - processed)),
     graves: s.graves + (buildingCount(s, 'graveyard') ? dug : 0),
     wood: Math.min(woodCapacity(s), s.wood + (buildingCount(s, 'lumberyard') ? r.woodcut * seconds : 0)),
     mana: Math.min(manaCapacity(s), s.mana + manaRate(s) * seconds),
   }, processed, automatedBoneYield(s));
+  // Preserve identity when all production is blocked or capped. Callers can
+  // skip rendering and persistence when the simulation had nothing to do.
+  return next.corpses === s.corpses && next.graves === s.graves &&
+    next.processed === s.processed && next.bones === s.bones &&
+    next.mana === s.mana && next.wood === s.wood &&
+    next.horseParts === s.horseParts && next.serpentParts === s.serpentParts ? s : next;
 }
 
 export const scavengeChance = .2;

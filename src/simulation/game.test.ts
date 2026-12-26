@@ -107,6 +107,15 @@ describe('continuous production', () => {
     close(large.corpses, corpseCapacity(s));
     assert.equal(small.horseParts, large.horseParts);
   });
+  it('preserves state identity when all production is blocked or capped', () => {
+    const idle = {...initial(),mana:manaCapacity(initial())};
+    assert.equal(tick(idle, 100), idle);
+    const worker=first();
+    const full={...worker,corpses:corpseCapacity(worker),mana:manaCapacity(worker)};
+    assert.equal(tick(full, 100), full);
+    const productive=two();
+    assert.notEqual(tick(productive, 1), productive);
+  });
   it('rejects invalid elapsed time and preserves state for zero time', () => {
     const s = two();
     assert.throws(() => tick(s, -1), RangeError);

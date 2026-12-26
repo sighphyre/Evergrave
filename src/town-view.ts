@@ -150,8 +150,8 @@ function sprite(p:Plot,s:State,selected:Plot):string {
   const rim=level>1?`<path d="M-43 0L0-21 43 0 0 21Z" fill="none" stroke="#9ab889" stroke-width="1.2" opacity=".8"/>`:'';
   const badgeWidth=Math.max(26, 13+String(level).length*6);
   const tag=b?`<g transform="translate(0 18)" pointer-events="none"><rect x="${-badgeWidth/2}" y="-8" width="${badgeWidth}" height="16" rx="4" fill="#17221a" stroke="${level>1?'#dcdda2':'#647862'}" stroke-width="1.15"/><text text-anchor="middle" y="3.7" font-size="10.5" font-weight="650" fill="#e3e9ce">L${level}</text></g>`:'<g transform="translate(0 18)" pointer-events="none"><rect x="-29" y="-8" width="58" height="16" rx="4" fill="#17221a" stroke="#a0b98c" stroke-width="1.1"/><text y="3.5" text-anchor="middle" font-size="10" font-weight="650" fill="#e3e9ce">Sanctum</text></g>';
-  const edge=samePlot(p,selected)?'<path d="M-48 0L0 24 48 0" fill="none" stroke="#d0dfaa" stroke-width="2.3" pointer-events="none"/>':'';
-  return `<g class="map-sprite" data-tile="${p.x},${p.y}" transform="translate(${x} ${y})" aria-hidden="true">${rim}<g transform="scale(${size})">${art[kind]()}</g>${edge}${tag}</g>`;
+  const edge='<path class="sprite-selection" d="M-48 0L0 24 48 0" fill="none" stroke="#d0dfaa" stroke-width="2.3" pointer-events="none"/>';
+  return `<g class="map-sprite${samePlot(p,selected)?' selected':''}" data-tile="${p.x},${p.y}" transform="translate(${x} ${y})" aria-hidden="true">${rim}<g transform="scale(${size})">${art[kind]()}</g>${edge}${tag}</g>`;
 }
 export function townMarkup(s:State, selected:Plot):string {
   return `<svg id="town-svg" class="town-svg" viewBox="0 0 720 419" xmlns="http://www.w3.org/2000/svg" aria-label="Isometric town, seven by seven plots">
@@ -161,4 +161,23 @@ export function townMarkup(s:State, selected:Plot):string {
     ${plots.map(p=>floor(p,selected,s)).join('')}
     ${plots.map(p=>sprite(p,s,selected)).join('')}
   </svg>`;
+}
+
+
+// Selection is local UI state, not a change to the town geometry. Keep the SVG
+// and all its hit targets mounted; mutate only the old and the new plot.
+export function selectTownPlot(root: HTMLElement, previous: Plot, next: Plot): void {
+  if (samePlot(previous,next)) return;
+  function update(p: Plot, selected: boolean) {
+    const key = `${p.x},${p.y}`;
+    const tile = root.querySelector<SVGElement>(`.map-tile[data-tile="${key}"]`);
+    if (tile) {
+      tile.classList.toggle('selected',selected);
+      tile.setAttribute('aria-pressed',String(selected));
+      tile.setAttribute('tabindex',selected?'0':'-1');
+    }
+    root.querySelector<SVGElement>(`.map-sprite[data-tile="${key}"]`)?.classList.toggle('selected',selected);
+  }
+  update(previous,false);
+  update(next,true);
 }

@@ -9,3 +9,12 @@
 - Native browser ES modules use explicit `.js` import paths; tests import `.ts` sources directly.
 - Build emits static files to dist and copies HTML/CSS. No bundler or project dependencies.
 - GitHub Actions installs the pinned external compiler, packages a source snapshot for ephemeral developer environments, validates and deploys main to Pages.
+
+## Browser rendering and persistence
+
+- Simulation results preserve state identity for no-op actions and capped/blocked ticks. Only the active tab is reconciled; unchanged DOM properties are left alone. Failed scavenging updates its feedback text directly.
+- Town geometry is regenerated only when the placed-building collection changes. Selection modifies the previous and next SVG hit targets and sprites in place, keeping focus and scroll intact.
+- Saves are coalesced on a two-second interval, scheduled for browser idle time (with a one-second timeout), and flushed when the document becomes hidden or the page unloads. Storage is still synchronous, but is no longer part of the gameplay click handler. Unexpected process termination can lose progress since the last save.
+- Map and button touch targets use native scrolling and suppress browser tap highlighting and text selection; keyboard navigation remains supported.
+
+A mobile-sized Chromium smoke benchmark (390 × 844, 6× CPU throttling, 35 buildings and 24 blueprints) measured median click-handler duration dropping from 87.2 to 6.8 ms for plot selection and 8.3 to 0.9 ms for unsuccessful scavenging. The benchmark is a desktop browser approximation, not a physical phone measurement. Touch regression checks covered both scavenging outcomes, selection, construction, workforce assignment, scrolling, keyboard focus and persistence.

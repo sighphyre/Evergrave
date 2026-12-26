@@ -5,9 +5,9 @@ import {
   jobLabels, stats, statLabels, jobRate, animationCost, buildings, buildingCount,
   buildingUnlocked, buildingAt, landmarkAt, plotLabel, validPlot, townSize, landmarks, plots,
   forgeAvailable, forgeDiscount, woodEfficiency, excavationEfficiency, dissectionEfficiency, automatedBoneYield, upgradeCost, upgrade, resourceLabels, type Plot, type PlacedBuilding, type Anatomy, type Blueprint, type Building,
-  type Cost, type State, type Job, type Stats,
+  type Cost, type State, type Job, type Stats, samePlot,
 } from './simulation/game.js';
-import { townMarkup } from './town-view.js';
+import { townMarkup, selectTownPlot } from './town-view.js';
 
 const app = document.querySelector<HTMLElement>('#app');
 if (!app) throw new Error('Missing app root');
@@ -79,7 +79,9 @@ const el = (id: string) => {
   return result;
 };
 const btn = (id: string) => el(id) as HTMLButtonElement;
-const show = (id: string, visible: boolean) => { el(id).hidden = !visible; };
+const show = (id: string, visible: boolean) => { const node=el(id), hidden=!visible; if(node.hidden!==hidden) node.hidden=hidden; };
+const disable = (id: string, disabled: boolean) => { const node=btn(id); if(node.disabled!==disabled) node.disabled=disabled; };
+const attr = (id: string, name: string, value: string) => { const node=el(id); if(node.getAttribute(name)!==value) node.setAttribute(name,value); };
 const set = (id: string, value: string) => { const node=el(id); if(node.textContent!==value) node.textContent=value; };
 const fmt = (n: number) => Math.abs(n - Math.round(n)) < 1e-6 ? String(Math.round(n)) : n.toFixed(1);
 const rateFmt = (n: number) => n.toFixed(2);
@@ -106,11 +108,35 @@ function navigate(to: Tab) {
   if (to === 'forge' && !forgeAvailable(state)) return;
   tab = to; render();
 }
-function save() {
-  try { localStorage.setItem(key, JSON.stringify(state)); storageOK = true; }
-  catch { storageOK = false; }
+// Browser storage is synchronous. Never write it on the gameplay input path.
+// Coalesce changes into periodic idle saves; flush once when leaving the page.
+let persistedState: State | null = null;
+let savePending = false;
+function renderSaveStatus() {
+  set('save-status', storageOK ? (storageNotice || 'Autosave on this device') : 'Storage unavailable — progress will not persist');
 }
-function change(f: (s: State) => State) { state = f(state); save(); render(); }
+function save() {
+  if (state===persistedState) return;
+  try {
+    localStorage.setItem(key,JSON.stringify(state));
+    persistedState=state;
+    storageOK=true;
+  } catch { storageOK=false; }
+  renderSaveStatus();
+}
+function scheduleSave() {
+  if (state===persistedState || savePending) return;
+  savePending=true;
+  const flush=()=>{savePending=false;save();};
+  if (typeof window.requestIdleCallback==='function') window.requestIdleCallback(flush,{timeout:1000});
+  else window.setTimeout(flush,0);
+}
+function change(f: (s: State) => State) {
+  const next=f(state);
+  if(next===state) return;
+  state=next;
+  render();
+}
 
 const stockResources = [
   { id: 'corpses', name: 'Corpses', symbol: '◈' },
@@ -126,21 +152,26 @@ el('stock').innerHTML = stockResources.map(r => `
   </div>`).join('');
 function stock(id: typeof stockResources[number]['id'], value: number, max: number | null, flow: string, visible = true) {
   show('stock-' + id, visible);
+  if (!visible) return;
   set('value-' + id, fmt(value) + (max === null ? '' : ' / ' + max));
   set('flow-' + id, flow);
   show('meter-' + id, max !== null);
   const meter = el('meter-' + id).firstElementChild as HTMLElement;
-  if (max !== null) meter.style.width = Math.min(100, value / max * 100) + '%';
+  if (max !== null) {
+    const transform='scaleX('+Math.round(Math.min(1,value/max)*1000)/1000+')';
+    if(meter.style.transform!==transform) meter.style.transform=transform;
+  }
 }
 const buildingKinds = Object.keys(buildings) as Building[];
 // The selected tile is UI state; persisted coordinates and levels live in State.town.
 let selected: Plot = { x: 3, y: 3 };
 let sanctumStatus = '', scavengeAttempts = 0;
-let mapSignature = '', inspectorSignature = '';
+let mapTown: State['town'] | null = null, mapSelection: Plot | null = null;
+let inspectorTown: State['town'] | null = null, inspectorPlot='', inspectorPopulation=false;
 const tileKey = (p: Plot) => p.x + ',' + p.y;
 function selectPlot(p: Plot, focus = false) {
   if (!validPlot(p)) return;
-  selected = p; render();
+  if (!samePlot(selected,p)) { selected=p; render(); }
   if (focus) el('town-map').querySelector<SVGElement>('[role="button"][data-tile="' + tileKey(p) + '"]')?.focus({preventScroll:true});
 }
 el('town-map').addEventListener('click', event => {
@@ -149,6 +180,7 @@ el('town-map').addEventListener('click', event => {
   const [x,y] = tile.getAttribute('data-tile')!.split(',').map(Number);
   selectPlot({x,y});
 });
+el('town-map').addEventListener('contextmenu', event => event.preventDefault());
 el('town-map').addEventListener('keydown', event => {
   const keys: Record<string, [number,number]> = { ArrowRight:[1,0], ArrowLeft:[-1,0], ArrowDown:[0,1], ArrowUp:[0,-1] };
   const delta = keys[event.key];
@@ -197,12 +229,11 @@ function lockReason(kind: Building): string {
     case 'crypt': case 'well': return 'Requires a lumber mill';
   }
 }
-function sanctumHint(): string {
+function sanctumHint(r: Record<Job,number>): string {
   if (!buildingCount(state,'graveyard')) return 'Collect four bone, then select a vacant plot to build a graveyard for reliable corpses.';
   if (!buildingCount(state,'dissection')) return 'Build dissection grounds on a vacant plot to recover twice as much bone.';
   if (!population(state)) return 'Animate a Gravehand. Your first undead starts gathering corpses automatically.';
   if (totalIdle(state)) return totalIdle(state)+' undead await assignments.';
-  const r=rates(state);
   if (!r.process || !r.excavate) return 'Command one undead to gather corpses and another to process them.';
   if (!buildingCount(state,'ossuary')) return 'Build an ossuary to unlock the skeleton forge.';
   if (!forgeAvailable(state)) return 'Place a skeleton forge to design specialist undead.';
@@ -211,15 +242,20 @@ function sanctumHint(): string {
 }
 function renderTown(r: Record<Job,number>, digging: number, processing: number) {
   const label=plotLabel(selected), b=buildingAt(state,selected), l=landmarkAt(selected);
-  const mapKey=JSON.stringify(state.town)+'|'+label;
-  if (mapKey!==mapSignature) {
-    mapSignature=mapKey;
+  if (state.town!==mapTown) {
+    mapTown=state.town;
     el('town-map').innerHTML=townMarkup(state,selected);
+    mapSelection=selected;
+  } else if (mapSelection && !samePlot(mapSelection,selected)) {
+    selectTownPlot(el('town-map'),mapSelection,selected);
+    mapSelection=selected;
   }
   set('town-count', state.town.length+' / '+(plots.length-landmarks.length)+' plots developed');
-  const nextKey=mapKey+'|'+(population(state)>0);
-  if (nextKey!==inspectorSignature) {
-    inspectorSignature=nextKey;
+  const hasPopulation=population(state)>0;
+  if (state.town!==inspectorTown || label!==inspectorPlot || hasPopulation!==inspectorPopulation) {
+    inspectorTown=state.town;
+    inspectorPlot=label;
+    inspectorPopulation=hasPopulation;
     const inspector=el('plot-inspector');
     if (b) {
       const cost=upgradeCost(b);
@@ -254,7 +290,8 @@ function renderTown(r: Record<Job,number>, digging: number, processing: number) 
         const next=scavenge(state,Math.random());
         scavengeAttempts++;
         sanctumStatus='Search '+scavengeAttempts+' · '+(next===state?'Nothing found.':'Recovered a corpse!');
-        change(()=>next);
+        if(next===state) set('sanctum-status',sanctumStatus);
+        else change(()=>next);
       };
       btn('hack').onclick=()=>{
         const next=hackCorpse(state);
@@ -282,29 +319,29 @@ function renderTown(r: Record<Job,number>, digging: number, processing: number) 
   }
   if (b) {
     const cost=upgradeCost(b);
-    if(cost) btn('upgrade-building').disabled=!canAfford(state,cost);
+    if(cost) disable('upgrade-building',!canAfford(state,cost));
     if(b.kind==='lumberyard') {
-      btn('inspect-gather').disabled=state.wood>=woodCapacity(state);
+      disable('inspect-gather',state.wood>=woodCapacity(state));
       set('facility-flow',rateFmt(r.woodcut)+' wood/s domain output');
     }
     if(b.kind==='graveyard') {
-      btn('inspect-excavate').disabled=!canCollectCorpse(state);
+      disable('inspect-excavate',!canCollectCorpse(state));
       set('facility-flow',rateFmt(digging)+' / '+rateFmt(r.excavate)+' corpse/s · '+Math.floor(state.graves+1e-9)+' graves excavated');
     }
     if(b.kind==='dissection') {
-      btn('inspect-process').disabled=!canProcessCorpse(state);
+      disable('inspect-process',!canProcessCorpse(state));
       set('facility-flow',rateFmt(processing)+' / '+rateFmt(r.process)+' corpse/s · '+(processing<r.process?'Waiting for corpses':'Dissection'));
       set('discovery',fmt(state.processed)+' corpses processed. Every fifth yields equine remains; every eighth yields serpent remains.');
     }
   } else if(l) {
-    btn('scavenge').disabled=!canCollectCorpse(state);
-    btn('hack').disabled=!canProcessCorpse(state);
-    btn('raise').disabled=!canManufacture(state,0);
+    disable('scavenge',!canCollectCorpse(state));
+    disable('hack',!canProcessCorpse(state));
+    disable('raise',!canManufacture(state,0));
     set('raise-cost',costText(animationCost(state,state.blueprints[0])));
     set('sanctum-status',sanctumStatus);
-    set('sanctum-hint',sanctumHint());
+    set('sanctum-hint',sanctumHint(r));
     show('inspect-workforce',population(state)>0);
-  } else for (const kind of buildingKinds) btn('place-'+kind).disabled=!buildingUnlocked(state,kind)||!canAfford(state,buildings[kind].cost);
+  } else for (const kind of buildingKinds) disable('place-'+kind,!buildingUnlocked(state,kind)||!canAfford(state,buildings[kind].cost));
 }
 
 function statMarkup(a: Anatomy): string {
@@ -346,38 +383,91 @@ function makeCard(b: Blueprint, index: number, kind: 'forge' | 'workforce'): HTM
   return card;
 }
 
-let cardSignature = '';
-function syncCards() {
-  const signature = JSON.stringify(state.blueprints.map(({ count, assigned, ...b }) => b)) + '|' + state.blueprints.map(b => b.count > 0).join(',') + '|' + forgeDiscount(state);
-  if (signature === cardSignature) return;
-  cardSignature = signature;
-  const workshop = el('blueprints'), workforce = el('workforce-list');
-  workshop.replaceChildren(); workforce.replaceChildren();
-  state.blueprints.forEach((b, i) => {
-    workshop.append(makeCard(b, i, 'forge'));
-    btn('animate-' + i).onclick = () => change(s => manufacture(s, i));
-    if (!b.count) return;
-    workforce.append(makeCard(b, i, 'workforce'));
-    for (const j of jobs) {
-      btn('minus-' + i + '-' + j).onclick = () => change(s => assign(s, i, j, -1));
-      btn('plus-' + i + '-' + j).onclick = () => change(s => assign(s, i, j, 1));
+type CardKind = 'forge'|'workforce';
+const cardCache: Record<CardKind,{blueprints:State['blueprints']|null;discount:number;signature:string}> = {
+  forge:{blueprints:null,discount:-1,signature:''},
+  workforce:{blueprints:null,discount:-1,signature:''},
+};
+function syncCards(kind: CardKind) {
+  const cache=cardCache[kind], discount=kind==='forge'?forgeDiscount(state):0;
+  if(cache.blueprints===state.blueprints && cache.discount===discount) return;
+  cache.blueprints=state.blueprints; cache.discount=discount;
+  const signature=JSON.stringify(state.blueprints.map(({count,assigned,...b})=>b))+'|'+
+    (kind==='workforce'?state.blueprints.map(b=>b.count>0).join(','):discount);
+  if(signature===cache.signature) return;
+  cache.signature=signature;
+  const root=el(kind==='forge'?'blueprints':'workforce-list');
+  root.replaceChildren();
+  state.blueprints.forEach((b,i)=>{
+    if(kind==='workforce'&&!b.count) return;
+    root.append(makeCard(b,i,kind));
+    if(kind==='forge') btn('animate-'+i).onclick=()=>change(s=>manufacture(s,i));
+    else for(const j of jobs) {
+      btn('minus-'+i+'-'+j).onclick=()=>change(s=>assign(s,i,j,-1));
+      btn('plus-'+i+'-'+j).onclick=()=>change(s=>assign(s,i,j,1));
     }
   });
-  if (!population(state)) {
-    const empty = document.createElement('p');
-    empty.className = 'panel muted';
-    empty.textContent = 'No undead yet. Return to the domain and animate your first Gravehand.';
-    workforce.append(empty);
+  if(kind==='workforce'&&!population(state)) {
+    const empty=document.createElement('p');
+    empty.className='panel muted';
+    empty.textContent='No undead yet. Return to the domain and animate your first Gravehand.';
+    root.append(empty);
   }
+}
+
+let workforceSummaryReady=false;
+function renderWorkforce(r: Record<Job,number>,pop:number,waiting:number) {
+  if(!workforceSummaryReady) {
+    el('job-summary').innerHTML=jobs.map(j=>`<div><span id="job-count-${j}"></span><strong><span class="job-rate-value" id="job-rate-${j}"></span> <small>${jobUnit[j]}</small></strong><span id="job-efficiency-${j}"></span></div>`).join('');
+    workforceSummaryReady=true;
+  }
+  set('workforce-total',pop+' undead · '+waiting+' idle');
+  for(const j of jobs) {
+    const assigned=state.blueprints.reduce((n,b)=>n+b.assigned[j],0);
+    const efficiency=j==='excavate'?excavationEfficiency(state):j==='process'?dissectionEfficiency(state):woodEfficiency(state);
+    set('job-count-'+j,jobLabels[j]+'s · '+assigned);
+    set('job-rate-'+j,rateFmt(r[j]));
+    set('job-efficiency-'+j,Math.round(efficiency*100)+'% facility efficiency');
+  }
+  syncCards('workforce');
+  const woodUnlocked=buildingCount(state,'lumberyard')>0;
+  state.blueprints.forEach((b,i)=>{
+    if(!b.count) return;
+    const available=idle(b);
+    set('workforce-count-'+i,b.count+' undead · '+available+' idle');
+    for(const j of jobs) {
+      show('allocation-'+i+'-'+j,j!=='woodcut'||woodUnlocked);
+      set('assigned-'+i+'-'+j,String(b.assigned[j]));
+      disable('minus-'+i+'-'+j,!b.assigned[j]);
+      disable('plus-'+i+'-'+j,available<=0|| (j==='woodcut'&&!woodUnlocked));
+    }
+  });
+}
+let draftSignature='';
+function renderForge() {
+  const anatomy=draft();
+  const signature=JSON.stringify(anatomy);
+  if(signature!==draftSignature) {
+    draftSignature=signature;
+    el('draft-stats').innerHTML=statMarkup(anatomy);
+    el('draft-rates').innerHTML=rateMarkup(anatomy);
+  }
+  set('recipe',costText(animationCost(state,anatomy)));
+  syncCards('forge');
+  state.blueprints.forEach((b,i)=>{
+    set('forge-count-'+i,b.count+' animated');
+    disable('animate-'+i,!canManufacture(state,i));
+  });
+  disable('assemble',!nameInput.value.trim()||!forgeAvailable(state));
 }
 
 function render() {
   if (tab === 'forge' && !forgeAvailable(state)) tab = 'domain';
   for (const t of ['domain', 'workforce', 'forge'] as const) {
     show(t + '-view', tab === t);
-    btn(t + '-tab').setAttribute('aria-pressed', String(tab === t));
+    attr(t+'-tab','aria-pressed',String(tab===t));
   }
-  btn('forge-tab').disabled = !forgeAvailable(state);
+  disable('forge-tab',!forgeAvailable(state));
   show('forge-lock', !forgeAvailable(state));
   const pop = population(state), waiting = totalIdle(state);
   set('population', pop + ' animated undead');
@@ -395,37 +485,14 @@ function render() {
   stock('horseParts', state.horseParts, null, 'Every 5 corpses', state.processed >= 5 - 1e-9 || state.horseParts > 0 || forgeAvailable(state));
   stock('serpentParts', state.serpentParts, null, 'Every 8 corpses', state.processed >= 8 - 1e-9 || state.serpentParts > 0 || forgeAvailable(state));
 
-  set('recipe',costText(animationCost(state,draft())));
-  renderTown(r,digging,processing);
-  set('workforce-total', pop + ' undead · ' + waiting + ' idle');
-  el('job-summary').innerHTML = jobs.map(j => {
-    const assigned = state.blueprints.reduce((n, b) => n + b.assigned[j], 0);
-    const efficiency=j==='excavate'?excavationEfficiency(state):j==='process'?dissectionEfficiency(state):woodEfficiency(state);
-    return `<div><span>${jobLabels[j]}s · ${assigned}</span><strong>${rateFmt(r[j])} <small>${jobUnit[j]}</small></strong><span>${Math.round(efficiency*100)}% facility efficiency</span></div>`;
-  }).join('');
-  syncCards();
-  state.blueprints.forEach((b, i) => {
-    set('forge-count-' + i, b.count + ' animated');
-    btn('animate-' + i).disabled = !canManufacture(state, i);
-    if (!b.count) return;
-    set('workforce-count-' + i, b.count + ' undead · ' + idle(b) + ' idle');
-    for (const j of jobs) {
-      show('allocation-' + i + '-' + j, j !== 'woodcut' || buildingCount(state, 'lumberyard') > 0);
-      set('assigned-' + i + '-' + j, String(b.assigned[j]));
-      btn('minus-' + i + '-' + j).disabled = !b.assigned[j];
-      btn('plus-' + i + '-' + j).disabled = idle(b) <= 0 || (j === 'woodcut' && !buildingCount(state, 'lumberyard'));
-    }
-  });
-  btn('assemble').disabled = !nameInput.value.trim() || !forgeAvailable(state);
-  set('save-status', storageOK ? (storageNotice || 'Progress saved on this device') : 'Storage unavailable — progress will not persist');
+  // Only the active view is updated. Opening a tab reconciles it from current
+  // simulation state, rather than maintaining invisible copies every tick.
+  if(tab==='domain') renderTown(r,digging,processing);
+  else if(tab==='workforce') renderWorkforce(r,pop,waiting);
+  else renderForge();
+  renderSaveStatus();
 }
-function updateDraft() {
-  const a = draft();
-  el('draft-stats').innerHTML = statMarkup(a);
-  el('draft-rates').innerHTML = rateMarkup(a);
-  set('recipe', costText(animationCost(state,a)));
-  render();
-}
+function updateDraft() { if(tab==='forge') renderForge(); }
 btn('domain-tab').onclick = () => navigate('domain');
 btn('workforce-tab').onclick = () => navigate('workforce');
 btn('forge-tab').onclick = () => navigate('forge');
@@ -437,15 +504,26 @@ btn('assemble').onclick = () => {
   change(() => next);
 };
 for (const slot of anatomySlots) el(slot).addEventListener('change', updateDraft);
-nameInput.addEventListener('input', () => { set('message', ''); render(); });
+nameInput.addEventListener('input', () => { set('message', ''); disable('assemble',!nameInput.value.trim()||!forgeAvailable(state)); });
 btn('reset').onclick = () => {
   if (confirm('Erase all Evergrave progress on this device?')) {
     storageNotice = ''; sanctumStatus = ''; scavengeAttempts=0; tab = 'domain'; selected = {x:3,y:3}; change(initial);
   }
 };
-let last = performance.now();
-function advance() { const now = performance.now(); state = tick(state, Math.min(1, (now - last) / 1000)); last = now; }
-setInterval(() => { advance(); render(); }, 250);
-setInterval(save, 2000);
-window.addEventListener('pagehide', save);
-updateDraft();
+let last=performance.now();
+setInterval(()=>{
+  const now=performance.now();
+  const next=tick(state,Math.min(1,(now-last)/1000));
+  last=now;
+  if(next!==state) {
+    state=next;
+    if(!document.hidden) render();
+  }
+},250);
+setInterval(scheduleSave,2000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden) save();
+  else render();
+});
+window.addEventListener('pagehide',save);
+render();
